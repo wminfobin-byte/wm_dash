@@ -15827,6 +15827,10 @@ const PV_VALS=[
   {g:'취소',k:'pc',l:'배송전취소수',fmt:'n',tip:'일마감엔 있는데 그 달 월간누적에 없는 계약 (계약수에서 빠진 건수)'},
   {g:'취소',k:'xa',l:'전체 취소수',fmt:'n',tip:'취소수 + 배송전취소수'},
   {g:'취소',k:'xar',l:'전체 취소율',fmt:'p',tip:'전체 취소수 ÷ 일마감 계약수'},
+  {g:'예상 취소',k:'ex',l:'예상 취소수',fmt:'d1',tip:'취소수 + 아직 유지 중인 계약이 앞으로 취소될 확률의 합 (WM 취소율 탭 「동일기간추정」과 같은 방식)'},
+  {g:'예상 취소',k:'exr',l:'예상 취소율',fmt:'p',tip:'예상 취소수 ÷ 계약수'},
+  {g:'예상 취소',k:'exa',l:'예상 전체 취소수',fmt:'d1',tip:'전체 취소수(배송전취소 포함) + 유지 계약의 예상 취소'},
+  {g:'예상 취소',k:'exar',l:'예상 전체 취소율',fmt:'p',tip:'예상 전체 취소수 ÷ 일마감 계약수 — 전체 취소율의 예상치'},
   {g:'인원',k:'ncodi',l:'코디 수',fmt:'n',tip:'그 칸에서 신규 DB를 1건 이상 받은 코디 수'},
   {g:'인원',k:'pdb',l:'1인당 DB',fmt:'d1',tip:'DB수 ÷ 코디 수'},
   {g:'인원',k:'pct',l:'1인당 계약',fmt:'d2',tip:'계약수 ÷ 코디 수'},
@@ -15847,6 +15851,8 @@ function pvValOf(k,a){
   }
   switch(k){
     case 'db':return a.db;case 'ct':return a.ct;case 'x':return a.x;case 'pc':return a.pc;case 'net':return net;
+    case 'ex':return a.x+(a.ep||0);case 'exr':return a.ct?(a.x+(a.ep||0))/a.ct:null;
+    case 'exa':return a.x+a.pc+(a.ep||0);case 'exar':return (a.ct+a.pc)?(a.x+a.pc+(a.ep||0))/(a.ct+a.pc):null;
     case 'ctd':return a.ct+a.pc;case 'xa':return a.x+a.pc;case 'xar':return (a.ct+a.pc)?(a.x+a.pc)/(a.ct+a.pc):null;
     case 'cr':return a.db?a.ct/a.db:null;case 'xr':return a.ct?a.x/a.ct:null;case 'nr':return a.db?net/a.db:null;
     case 'ncodi':return cn;case 'pdb':return cn?a.db/cn:null;case 'pct':return cn?a.ct/cn:null;case 'pnet':return cn?net/cn:null;
@@ -15915,6 +15921,32 @@ function pvLearnPt(dbFiles){
     cache.set(q,g);return g;
   };
 }
+// 예상 취소 — WM 취소율 탭 「동일기간추정」(cdComputeEstimation)과 같은 식.
+//  ① 취소된 계약의 경과일(반품일 − 신청일) 누적분포 F ② 기준 취소율 = 신청 후 90일 지난 계약의 취소 비율
+//  ③ 유지 계약의 남은 취소 확률 = 기준율×(1−F(경과일)) ÷ (1 − 기준율×F(경과일)). 경과일 = 오늘 − 신청일
+//  todo = [행, 신청일, 고객키, 배송전취소, 취소] 5칸씩 (일마감 계약 전체)
+function pvEstCancel(todo,rtDay){
+  const MAX=120,today=pvDayNum(new Date().toISOString().slice(0,10));
+  const cnt=new Array(MAX+1).fill(0);let nCx=0,nAll=0,mAll=0,mCx=0;
+  for(let j=0;j<todo.length;j+=5){
+    const d=todo[j+1],k=todo[j+2],x=todo[j+4];if(!d)continue;
+    nAll++;
+    const dn=pvDayNum(d);
+    if(today-dn>=90){mAll++;if(x)mCx++;}
+    if(x){const r=rtDay.get(k);if(!r)continue;const cd=pvDayNum(r)-dn;if(cd<0)continue;cnt[Math.min(cd,MAX)]++;nCx++;}
+  }
+  for(let i=1;i<=MAX;i++)cnt[i]+=cnt[i-1];
+  const F=cnt.map(v=>nCx?v/nCx:0);
+  const base=mAll>30?mCx/mAll:(nAll?nCx/nAll:0);
+  const ok=nCx>=5;
+  const prob=d=>{
+    if(!ok||!d)return 0;
+    const age=Math.max(0,today-pvDayNum(d));
+    const f=F[Math.min(age,MAX)],den=1-base*f;
+    return den>0?Math.min(base*(1-f)/den,1):0;
+  };
+  return {prob,info:{ok,base,mature:mAll,nCx}};
+}
 function pvBuild(){
   const t0=performance.now();
   const roster=spBuildRoster();
@@ -15924,8 +15956,8 @@ function pvBuild(){
   const dailyHashes=new Set(daily.map(f=>f.fileHash));
   const latestByYm=new Map();
   for(const f of spFilesByType('contCum')){if(dailyHashes.has(f.fileHash))continue;const ym=spCumYm(f);const cur=latestByYm.get(ym);if(!cur||(f.uploadTime||0)>(cur.uploadTime||0))latestByYm.set(ym,f);}
-  const cumKeys=new Set(),rtKeys=new Set();
-  for(const f of latestByYm.values())for(const r of f.rows){if(!r.k)continue;cumKeys.add(r.k);if(r.rt)rtKeys.add(r.k);}
+  const cumKeys=new Set(),rtKeys=new Set(),rtDay=new Map();
+  for(const f of latestByYm.values())for(const r of f.rows){if(!r.k)continue;cumKeys.add(r.k);if(r.rt){rtKeys.add(r.k);rtDay.set(r.k,r.rt);}}
   // 고객키별 최초 신청일 (성과진단 코호트와 같음: 일마감 우선 + 월간누적 보조)
   const app=new Map();const put=(k,d)=>{if(!k||!d)return;const c=app.get(k);if(!c||d<c)app.set(k,d);};
   for(const f of daily)for(const r of f.rows)put(r.k,r.d);
@@ -15951,13 +15983,16 @@ function pvBuild(){
 
   // 열 지향 저장 (일반 배열로 쌓고 마지막에 typed array로)
   // dmc = DB 매체코드(T열) 코드. 계약 행은 고객키로 붙인 DB의 T열 (타게팅 탭이 계약을 DB 매체로 판정할 때 씀 — 계약의 mc는 분류 Q열)
-  const A={kind:[],day:[],rc:[],pc:[],x:[],clag:[],cty:[],clagb:[],cpc:[],cx:[],dmc:[]};
+  const A={kind:[],day:[],rc:[],pc:[],x:[],clag:[],cty:[],clagb:[],cpc:[],cx:[],dmc:[],ep:[],cep:[]};
+  // 예상 취소 확률은 계약을 다 모은 뒤 매긴다 — 지금은 (행 번호, 신청일, 고객키)만 적어 둔다
+  const epTodo=[],cepTodo=[];
   const C={};for(const k in D)C[k]=[];
   const push=(kind,dayIso,codes,ext)=>{
     A.kind.push(kind);A.day.push(pvDayNum(dayIso));
     for(const k in D)C[k].push(codes[k]||0);
     A.rc.push(ext.rc||0);A.pc.push(ext.pc||0);A.x.push(ext.x||0);
     A.clag.push(ext.clag==null?-1:ext.clag);A.cty.push(ext.cty||0);A.clagb.push(ext.clagb||0);A.cpc.push(ext.cpc||0);A.cx.push(ext.cx||0);A.dmc.push(ext.dmc||0);
+    A.ep.push(0);A.cep.push(0);
   };
   // DB
   // 계약 조인용 요약은 계약에 나오는 고객키만 담는다 (전 DB 행을 담으면 수십만 객체)
@@ -15997,7 +16032,8 @@ function pvBuild(){
         se:pvCode(D.se,seL(SE[i])),ml:M.ml[MLc[i]],ag:M.ag[AGc[i]],di:DIc?M.di[DIc[i]]:diMiss,dbk:pvCode(D.dbk,rc?'재콜':'신규')};
       if(!(PTc&&ptRaw[PTc[i]]))ptGuessDb++;
       const ext={rc,dmc:codes.mc};
-      if(lag!=null&&lag>=0){ext.clag=lag;ext.cty=pvCode(D.ty,rc?'재콜':lag===0?'당일':'이전');ext.clagb=pvCode(D.lagb,lagL(lag));ext.cpc=pcOf(k,a);ext.cx=rtKeys.has(k)?1:0;}
+      if(lag!=null&&lag>=0){ext.clag=lag;ext.cty=pvCode(D.ty,rc?'재콜':lag===0?'당일':'이전');ext.clagb=pvCode(D.lagb,lagL(lag));ext.cpc=pcOf(k,a);ext.cx=rtKeys.has(k)?1:0;
+        if(!ext.cpc&&!ext.cx)cepTodo.push(A.kind.length,a);}
       push(0,srcDay(dn),codes,ext);
     }
   }
@@ -16025,11 +16061,16 @@ function pvBuild(){
         se:pvCode(D.se,m?seL(m.se):'미상'),ml:pvCode(D.ml,m?m.mlL:'(DB미매칭)'),ag:pvCode(D.ag,m?agL(m.ag):'미상(00)'),di:m?m.diC:pvCode(D.di,'(DB미매칭)'),
         ty:pvCode(D.ty,ty),lagb:pvCode(D.lagb,lagL(lag))};
       const pc=pcOf(r.k,r.d);if(pc)pcN++;
-      push(1,r.d,codes,{pc,x:rtKeys.has(r.k)?1:0,dmc:m?m.mcC:pvCode(D.mc,'(DB미매칭)')});
+      const x=rtKeys.has(r.k)?1:0;
+      epTodo.push(A.kind.length,r.d,r.k,pc,x);
+      push(1,r.d,codes,{pc,x,dmc:m?m.mcC:pvCode(D.mc,'(DB미매칭)')});
     }
   }
+  const est=pvEstCancel(epTodo,rtDay);
+  for(let j=0;j<epTodo.length;j+=5){const i=epTodo[j];if(!epTodo[j+3]&&!epTodo[j+4])A.ep[i]=est.prob(epTodo[j+1]);}
+  for(let j=0;j<cepTodo.length;j+=2)A.cep[cepTodo[j]]=est.prob(cepTodo[j+1]);
   const n=A.kind.length;
-  const F={n,kind:Uint8Array.from(A.kind),day:Int32Array.from(A.day),rc:Uint8Array.from(A.rc),pc:Uint8Array.from(A.pc),x:Uint8Array.from(A.x),
+  const F={n,kind:Uint8Array.from(A.kind),ep:Float32Array.from(A.ep),cep:Float32Array.from(A.cep),day:Int32Array.from(A.day),rc:Uint8Array.from(A.rc),pc:Uint8Array.from(A.pc),x:Uint8Array.from(A.x),
     clag:Int32Array.from(A.clag),cty:Uint32Array.from(A.cty),clagb:Uint32Array.from(A.clagb),cpc:Uint8Array.from(A.cpc),cx:Uint8Array.from(A.cx),dmc:Uint32Array.from(A.dmc),codes:{}};
   for(const k in D)F.codes[k]=Uint32Array.from(C[k]);
   // 날짜 차원 사전: 데이터 전 기간
@@ -16044,7 +16085,7 @@ function pvBuild(){
   }
   Object.assign(D,dd);
   const months=[...latestByYm.keys()].sort();
-  pvModel={F,D,dayLook,minD,maxD,minIso:n?pvIso(minD):'',maxIso:n?pvIso(maxD):'',cumMonths:new Set(months),staleDb,noDi,noPt,ptGuessDb,ptGuessC,ptNoneC,staleC,exAdmin,gunja,pcN};
+  pvModel={F,D,dayLook,minD,maxD,est:est.info,minIso:n?pvIso(minD):'',maxIso:n?pvIso(maxD):'',cumMonths:new Set(months),staleDb,noDi,noPt,ptGuessDb,ptGuessC,ptNoneC,staleC,exAdmin,gunja,pcN};
   pvSig=pvFilesSig();
   console.log(`[피벗] 사실 테이블 ${n.toLocaleString()}행 (${(performance.now()-t0).toFixed(0)}ms)`);
   return pvModel;
@@ -16087,12 +16128,12 @@ function pvAggregate(cfg,opt){
   const root={code:0,kids:new Map(),acc:new Map()};
   const colKeys=new Map();
   const needTy=cfg.vals.some(v=>PV_VAL[v]&&PV_VAL[v].ty),nTy=M.D.ty.labels.length;
-  const newAcc=()=>({db:0,ct:0,x:0,pc:0,codi:needCodi?new Set():null,pair:needPair?new Set():null,t:needTy?new Uint32Array(nTy):null});
+  const newAcc=()=>({db:0,ct:0,x:0,pc:0,ep:0,codi:needCodi?new Set():null,pair:needPair?new Set():null,t:needTy?new Uint32Array(nTy):null});
   const add=(node,ck,part,i,codiCode)=>{
     for(const key of [ck,'__T']){
       let a=node.acc.get(key);if(!a){a=newAcc();node.acc.set(key,a);}
       if(part===0){a.db++;if(F.rc[i]===0&&codiCode){if(a.codi)a.codi.add(codiCode);if(a.pair)a.pair.add(codiCode*100000+(F.day[i]-M.minD));}}
-      else{const pc=cohort?F.cpc[i]:F.pc[i],x=cohort?F.cx[i]:F.x[i];if(pc)a.pc++;else{a.ct++;if(x)a.x++;if(a.t)a.t[cohort?F.cty[i]:F.codes.ty[i]]++;}}
+      else{const pc=cohort?F.cpc[i]:F.pc[i],x=cohort?F.cx[i]:F.x[i];if(pc)a.pc++;else{a.ct++;if(x)a.x++;a.ep+=cohort?F.cep[i]:F.ep[i];if(a.t)a.t[cohort?F.cty[i]:F.codes.ty[i]]++;}}
       if(opt.colFn)break;   // 전후 비교는 총계 열 없음
     }
   };
@@ -16959,7 +17000,7 @@ function pvAccFn(agg,rows,cols){
     const dn=anyR?nodeAt(codes.map((c,j)=>cR[j]?0:c)):node;
     const da=dn?dn.acc.get(dbCk(ck)):null;
     if(!a&&!da)return null;
-    return {db:da?da.db:0,codi:da?da.codi:null,pair:da?da.pair:null,ct:a?a.ct:0,x:a?a.x:0,pc:a?a.pc:0,t:a?a.t:null};
+    return {db:da?da.db:0,codi:da?da.codi:null,pair:da?da.pair:null,ct:a?a.ct:0,x:a?a.x:0,pc:a?a.pc:0,ep:a?a.ep:0,t:a?a.t:null};
   };
 }
 const pvHideKid=kid=>kid.code===0&&PV_DIM[kid.dim]&&PV_DIM[kid.dim].ap==='c';
@@ -17348,9 +17389,19 @@ async function pvCapture(secId,btn){
   }catch(err){console.error(err);alert('캡쳐 실패: '+(err.message||err));}
   finally{if(tEl)tEl.classList.remove('pv-nocap');sec.style.width=saved.w;sec.style.boxSizing=saved.bs;wraps.forEach((w,i)=>w.style.overflow=saved.wr[i]);btn.textContent=old;btn.disabled=false;}
 }
+// 엑셀 디자인 (2026-11-30): 남색 머리글, 총계·소계 옅은 배경, 행 사이 가는 선, 열 그룹 경계 굵은 세로선,
+//  예상 취소 열 주황 강조, 너비는 실제 표시 글자 기준 자동(한글 2칸·굵은 글씨 여유), 머리글·첫 열 고정(pvDownloadExcel에서 XML 패치)
+const PV_XL={font:'맑은 고딕',navy:'1F2A44',navy2:'2E3B5B',soft:'E8EEF7',sub:'F4F6FA',line:'DDE2EA',mid:'A8B2C4',grp:'8C97AD',est:'FFF6E5',estH:'B45309',ink:'111827'};
+function pvXlWidth(s){let w=0;for(const ch of String(s))w+=/[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(ch)?2:1;return w;}
+function pvXlText(v,fmt,delta){
+  if(typeof v!=='number')return String(v==null?'':v);
+  if(fmt==='p')return (delta&&v>0?'+':'')+(v*100).toFixed(1)+'%';
+  if(fmt==='d1')return v.toFixed(1);if(fmt==='d2')return v.toFixed(2);
+  return (delta&&v>0?'+':'')+Math.round(v).toLocaleString();
+}
 function pvGridToSheet(G,title,cond){
+  const X=PV_XL;
   const aoa=[[title],[cond],[]];const merges=[];const R0=3;
-  // 머리: rowspan/colspan 펼치기
   const occ={};
   G.head.forEach((row,ri)=>{let c=0;const line=[];
     for(const cell of row){while(occ[ri+'|'+c])c++;
@@ -17361,23 +17412,50 @@ function pvGridToSheet(G,title,cond){
     aoa.push(line);});
   const nHead=G.head.length;
   for(const r of G.body){
-    const line=[(r.level>0?'    '.repeat(r.level):'')+r.lab];
+    const line=[r.lab];
     for(const c of r.cells)line.push(c.v==null||!isFinite(c.v)?'-':c.v);
     aoa.push(line);
   }
   const ws=XLSX.utils.aoa_to_sheet(aoa);ws['!merges']=merges;
-  const nCol=1+G.colDefs.length;
-  ws['!cols']=[{wch:28}].concat(G.colDefs.map(()=>({wch:12})));
-  const bd={style:'thin',color:{rgb:'CBD5E1'}};const border={top:bd,bottom:bd,left:bd,right:bd};
-  ws['A1'].s={font:{bold:true,sz:14}};ws['A2'].s={font:{sz:10,color:{rgb:'475569'}}};
-  for(let r=R0;r<R0+nHead;r++)for(let c=0;c<nCol;c++){const ref=XLSX.utils.encode_cell({r,c});if(!ws[ref])ws[ref]={t:'s',v:''};ws[ref].s={font:{bold:true,sz:10,color:{rgb:'334155'}},fill:{fgColor:{rgb:'F1F5F9'}},alignment:{horizontal:'center',vertical:'center',wrapText:true},border};}
-  G.body.forEach((row,bi)=>{const r=R0+nHead+bi;
-    const bold=row.kind!=='leaf',fill=row.kind==='total'?'E2E8F0':row.kind==='sub'?'F8FAFC':null;
+  const nCol=1+G.colDefs.length,lastR=R0+nHead+G.body.length-1;
+  const F=o=>Object.assign({name:X.font,sz:10},o);
+  const side=c=>({style:'thin',color:{rgb:c}}),med=c=>({style:'medium',color:{rgb:c}});
+  // 열 그룹 시작(총계 / 열 항목이 바뀌는 곳) → 굵은 세로선
+  const gStart=G.colDefs.map((cd,i)=>i===0||cd.ck!==G.colDefs[i-1].ck);
+  const isEst=cd=>/^ex/.test(cd.v.k);
+  ws['A1'].s={font:F({sz:16,bold:true,color:{rgb:X.navy}})};
+  ws['A2'].s={font:F({sz:9,color:{rgb:'6B7280'}})};
+  for(let r=R0;r<R0+nHead;r++){const lastHead=r===R0+nHead-1;
     for(let c=0;c<nCol;c++){const ref=XLSX.utils.encode_cell({r,c});if(!ws[ref])ws[ref]={t:'s',v:''};
-      const s={font:{bold,sz:10},border,alignment:{horizontal:c===0?'left':'right'}};if(fill)s.fill={fgColor:{rgb:fill}};
-      if(c>0){const cd=G.colDefs[c-1];const isD=row.cells[c-1].delta;
-        if(typeof ws[ref].v==='number'){if(cd.v.fmt==='p')ws[ref].z=isD?'+0.00%;-0.00%;0.00%':'0.00%';else if(cd.v.fmt==='d1')ws[ref].z='0.0';else if(cd.v.fmt==='d2')ws[ref].z='0.00';else ws[ref].z=isD?'+#,##0;-#,##0;0':'#,##0';}}
+      const est=c>0&&lastHead&&isEst(G.colDefs[c-1]);
+      ws[ref].s={font:F({bold:true,sz:lastHead?9:10.5,color:{rgb:'FFFFFF'}}),fill:{fgColor:{rgb:est?X.estH:(lastHead&&nHead>1?X.navy2:X.navy)}},
+        alignment:{horizontal:'center',vertical:'center',wrapText:true},border:{top:side('465578'),bottom:side('465578'),left:side('465578'),right:side('465578')}};}}
+  G.body.forEach((row,bi)=>{const r=R0+nHead+bi;
+    const bold=row.kind!=='leaf',fill=row.kind==='total'?X.soft:row.kind==='sub'?X.sub:null;
+    const nxt=G.body[bi+1];
+    const bottom=r===lastR?med(X.navy):(row.kind==='total'||(nxt&&nxt.level<row.level)||(nxt&&nxt.kind==='sub'&&nxt.level===0))?side(X.mid):side(X.line);
+    for(let c=0;c<nCol;c++){const ref=XLSX.utils.encode_cell({r,c});if(!ws[ref])ws[ref]={t:'s',v:''};
+      const cd=c>0?G.colDefs[c-1]:null,est=cd&&isEst(cd);
+      const border={bottom};if(c>0&&gStart[c-1])border.left=med(X.grp);if(c===nCol-1)border.right=med(X.grp);
+      const s={font:F({bold:bold||!!est,sz:row.kind==='total'?10.5:10,color:{rgb:est?X.estH:c===0?(bold?X.navy:'374151'):X.ink}}),
+        alignment:c===0?{horizontal:'left',vertical:'center',indent:Math.max(0,row.level)+1}:{horizontal:'right',vertical:'center',indent:1},border};
+      if(est)s.fill={fgColor:{rgb:X.est}};else if(fill)s.fill={fgColor:{rgb:fill}};
+      if(cd){const isD=row.cells[c-1].delta;
+        if(typeof ws[ref].v==='number'){if(cd.v.fmt==='p')ws[ref].z=isD?'+0.0%;-0.0%;0.0%':'0.0%';else if(cd.v.fmt==='d1')ws[ref].z='0.0';else if(cd.v.fmt==='d2')ws[ref].z='0.00';else ws[ref].z=isD?'+#,##0;-#,##0;0':'#,##0';}}
       ws[ref].s=s;}});
+  // 너비: 실제 표시 글자 기준 (머리글은 줄바꿈되므로 가장 긴 단어), 굵은 글씨·들여쓰기 여유
+  const cols=[];
+  for(let c=0;c<nCol;c++){let m=0;
+    for(let r=R0;r<=lastR;r++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(!cell||cell.v==null||cell.v==='')continue;
+      let w;
+      if(r<R0+nHead){if(c>0&&merges.some(g=>g.s.r<=r&&r<=g.e.r&&g.s.c<=c&&c<=g.e.c&&g.e.c>g.s.c))continue;const t=String(cell.v);w=Math.max(...t.split(/\s+/).map(pvXlWidth),Math.ceil(pvXlWidth(t)/2)+1);}
+      else if(c===0){const row=G.body[r-R0-nHead];w=pvXlWidth(cell.v)*1.1+(Math.max(0,row.level)+1)*2;}
+      else{const cd=G.colDefs[c-1];w=pvXlWidth(pvXlText(cell.v,cd.v.fmt,G.body[r-R0-nHead].cells[c-1].delta))*1.25;}
+      if(w>m)m=w;}
+    cols.push({wch:Math.round(Math.max(m+(c===0?6:4),c===0?16:9)*10)/10});}
+  ws['!cols']=cols;
+  ws['!rows']=[{hpt:30},{hpt:16},{hpt:10}].concat(G.head.map((_,i)=>({hpt:i===nHead-1?32:24}))).concat(G.body.map(r=>({hpt:r.kind==='total'?24:21})));
+  ws['!pvFreeze']=R0+nHead;   // pvDownloadExcel이 XML에 고정 틀을 넣을 때 쓴다
   return ws;
 }
 async function pvDownloadExcel(){
@@ -17391,8 +17469,23 @@ async function pvDownloadExcel(){
   }
   const buf=XLSX.write(wb,{bookType:'xlsx',type:'array',bookSST:true});
   const zip=await JSZip.loadAsync(buf);
-  for(const path of Object.keys(zip.files)){if(path.startsWith('xl/worksheets/sheet')&&path.endsWith('.xml')){const xml=await zip.file(path).async('string');zip.file(path,xml.replace(/<sheetView /g,'<sheetView showGridLines="0" '));}}
-  const blob=await zip.generateAsync({type:'blob'});
+  // 눈금선 제거 + 머리글·첫 열 고정 (시트 순서 = book_append_sheet 순서)
+  const freezes=wb.SheetNames.map(n=>wb.Sheets[n]['!pvFreeze']||0);
+  for(const path of Object.keys(zip.files)){
+    const m=path.match(/^xl\/worksheets\/sheet(\d+)\.xml$/);if(!m)continue;
+    const fr=freezes[+m[1]-1]||0;
+    let xml=await zip.file(path).async('string');
+    const pane=fr?`<pane xSplit="1" ySplit="${fr}" topLeftCell="B${fr+1}" activePane="bottomRight" state="frozen"/><selection pane="bottomRight" activeCell="B${fr+1}" sqref="B${fr+1}"/>`:'';
+    if(/<sheetView\b[^>]*\/>/.test(xml))xml=xml.replace(/<sheetView\b([^>]*?)\s*\/>/,(t,at)=>`<sheetView showGridLines="0"${at}>${pane}</sheetView>`);
+    else xml=xml.replace(/<sheetView\b([^>]*)>/,(t,at)=>`<sheetView showGridLines="0"${at.replace(/\s*showGridLines="[^"]*"/,'')}>${pane}`);
+    // 인쇄 설정 — 가로, 너비 한 장에 맞춤 (sheetPr는 맨 앞, pageSetup은 pageMargins 바로 뒤가 스키마 순서)
+    if(!/<sheetPr\b/.test(xml))xml=xml.replace(/(<worksheet\b[^>]*>)/,'$1<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>');
+    const ps='<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>';
+    if(/<pageMargins\b[^>]*\/>/.test(xml))xml=xml.replace(/(<pageMargins\b[^>]*\/>)/,'$1'+ps);
+    else xml=xml.replace(/<(ignoredErrors|drawing|legacyDrawing|tableParts|extLst)\b|<\/worksheet>/,m=>'<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>'+ps+m);   // ignoredErrors 등은 pageSetup 뒤에 와야 한다
+    zip.file(path,xml);
+  }
+  const blob=await zip.generateAsync({type:'blob',compression:'DEFLATE',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
   const d=new Date(),p=n=>String(n).padStart(2,'0');
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${tMain?pvSafeName(tMain):'피벗분석'}_${String(d.getFullYear()).slice(2)}${p(d.getMonth()+1)}${p(d.getDate())}.xlsx`;
   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
