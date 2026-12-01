@@ -23078,7 +23078,7 @@ function afParseCont(wb,fileName){
     if(x.k){if(seen.has(x.k))continue;seen.add(x.k);}
     nAll++;
     const name=afBare(x.mgr.replace(/\(종료\)/g,''));
-    if(name){const q=rows[name]||(rows[name]={center:afCenter(x.mgr),c:0,dc:0,ci:0});q.ci=(q.ci||0)+(x.isIn?1:0);}   // ci = IN 계약(톡이즈만 셈)
+    if(name){const q=rows[name]||(rows[name]={center:afCenter(x.mgr),c:0,dc:0,ci:0});q.ci=(q.ci||0)+(x.isIn?1:0);(q.ks=q.ks||[]).push([x.k,x.isIn?1:0,!x.isIn&&x.dd&&x.dd===x.d&&!x.isRc?1:0]);}   // ks = [고객키, IN, 일계약] — 파일 간 중복 제거용   // ci = IN 계약(톡이즈만 셈)
     if(x.k)keys.push(x.k);
     if(x.isIn){nIn++;continue;}
     if(!name)continue;
@@ -23209,18 +23209,33 @@ function afUseAutoYest(){afYestAuto=true;afYest=null;afSaveState();afRefreshYest
 function afSetTot(key,v){const s=String(v).trim();if(s==='')delete afTotOv[key];else afTotOv[key]=Math.max(0,Math.round(afNum(s)));afRenderResult();}
 
 // ── 계산 ──
+let afCntMemo=null;
+function afCounts(){
+  const sig=[afYest,afToday,afCrdY,afCrdT];
+  if(afCntMemo&&afCntMemo.sig.every((x,i)=>x===sig[i]))return afCntMemo.v;
+  const seen=new Set(),v={},get=n=>v[n]||(v[n]={y:0,yIn:0,t:0,tIn:0,tDay:0,crdY:0,crdT:0});
+  const cont=(f,yt)=>{if(!f)return;
+    for(const n in f.rows){const r=f.rows[n],g=get(n);
+      if(r.ks)for(const [k,isIn,isDay] of r.ks){if(k){if(seen.has(k))continue;seen.add(k);}
+        if(yt==='y'){if(isIn)g.yIn++;else g.y++;}else{if(isIn)g.tIn++;else{g.t++;if(isDay)g.tDay++;}}}
+      else if(yt==='y'){g.y+=r.c;g.yIn+=r.ci||0;}else{g.t+=r.c;g.tIn+=r.ci||0;g.tDay+=r.dc;}   // 옛 저장본(고객키 없음)
+    }
+    (f.keys||[]).forEach(k=>k&&seen.add(k));};
+  const crd=(f,key)=>{if(!f)return;for(const n in f.rows)for(const k of f.rows[n]){if(k){if(seen.has(k))continue;seen.add(k);}get(n)[key]++;}};
+  cont(afYest,'y');crd(afCrdY,'crdY');cont(afToday,'t');crd(afCrdT,'crdT');
+  afCntMemo={sig,v};return v;
+}
 function afScoreTz(bare){
-  const y=afYest&&afYest.rows[bare],t=afToday&&afToday.rows[bare];
-  const crd=(c,ks)=>{const a=c&&c.rows[bare];if(!a)return 0;const set=new Set(ks||[]);return a.filter(k=>!k||!set.has(k)).length;};
-  const yc=(y?y.c+(y.ci||0):0)+crd(afCrdY,afYest&&afYest.keys),td=(t?t.c+(t.ci||0):0)+crd(afCrdT,afToday&&afToday.keys);
+  const y=afYest&&afYest.rows[bare],t=afToday&&afToday.rows[bare],g=afCounts()[bare]||{};
+  const yc=(g.y||0)+(g.yIn||0)+(g.crdY||0),td=(g.t||0)+(g.tIn||0)+(g.crdT||0);
   const hol=!!(afHol&&afHol.names[bare]);
   let score=yc+td;if(hol&&score<1)score=1;
   return {yc,td,score,hol,found:!!(y||t)};
 }
 function afMinScore(pk){return pk==='tz'?1:AF_MIN_SCORE;}
 function afScoreOf(bare){
-  const y=afYest&&afYest.rows[bare], t=afToday&&afToday.rows[bare];
-  const yc=y?y.c:0, td=t?t.dc:0;
+  const y=afYest&&afYest.rows[bare], t=afToday&&afToday.rows[bare], g=afCounts()[bare]||{};
+  const yc=g.y||0, td=g.tDay||0;   // 영어: IN 제외, 오늘은 일계약만 — 어제·오늘 파일에 같은 고객키가 있으면 어제 쪽에서만 센다
   return {yc,td,score:yc*AF_W_YEST+td*AF_W_TODAY,found:!!(y||t)};
 }
 // 최대 잔여법 — 합계가 정확히 total. 동률은 점수 높은 순 → 이름순. cap이 있으면 넘지 않는다
