@@ -23308,6 +23308,10 @@ function afAllocate(){
     const colTot=cols.map((c,ci)=>{const k=c.c+'|'+pk;return k in afTotOv?afTotOv[k]:ci===infCol?infN:all.filter(r=>touched.has(r.r)).reduce((s,r)=>s+r.vals[c.c],0);});
     const total=colTot.reduce((a,b)=>a+b,0);
     const tot=afLRM(total,elig,'score');
+    // 톡이즈 휴일 근무자는 최소 1개 — 0개면 가장 많이 받은 사람(모두 1개면 휴일 근무 아닌 최저점자)에게서 1개 가져온다(합계 유지)
+    if(pk==='tz')elig.forEach((p,i)=>{if(!p.hol||tot[i]>0)return;let m=-1;tot.forEach((v,j)=>{if(v>1&&(m<0||v>tot[m]))m=j;});
+      if(m<0)for(let j=elig.length-1;j>=0;j--)if(tot[j]>0&&!elig[j].hol){m=j;break;}   // 모두 1개뿐이면 휴일 근무가 아닌 사람 중 점수 낮은 사람에게서
+      if(m>=0){tot[m]--;tot[i]=1;}});
     const rem=tot.slice();
     const by=elig.map(()=>({}));
     cols.forEach((c,ci)=>{
