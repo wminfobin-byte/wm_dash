@@ -701,7 +701,7 @@ tr.row-h td{background:var(--gh-light)}
 #page-afternoon{--pv-ink:#0f172a;--pv-sub:#64748b;--pv-line:#e6eaf0;--pv-soft:#f6f8fb;--pv-acc:#4361ee;--pv-acc-soft:#eef1fe;--pv-val:#059669;--pv-val-soft:#ecfdf5;position:relative}
 #page-afternoon .container{max-width:1200px;padding:24px 36px;background:var(--pv-soft)}
 @media (max-width:760px){#page-afternoon .container{padding:16px}}
-#page-afternoon.af-drag::after{content:'여기에 놓으세요 — 일일성과 파일 또는 분배표';position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(67,97,238,.10);border:3px dashed #4361ee;color:#1e3a8a;font-size:20px;font-weight:800;z-index:9000;pointer-events:none}
+#page-afternoon.af-drag::after{content:'여기에 놓으세요 — 신청자관리(일마감) 또는 분배 현황표';position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(67,97,238,.10);border:3px dashed #4361ee;color:#1e3a8a;font-size:20px;font-weight:800;z-index:9000;pointer-events:none}
 .af-srcs{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:12px;margin-top:14px}
 .af-tots{display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 8px}
 .af-tot{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:#334155}
@@ -1303,7 +1303,7 @@ tr.vc-left:hover{opacity:.75}
     <button class="btn-header btn-logout" onclick="doLogout()">로그아웃</button>
   </div>
   <div class="header-right" id="headerRight-afternoon" style="display:none">
-    <span style="font-size:12px;color:rgba(255,255,255,.6);white-space:nowrap">일일성과 끌어놓기</span>
+    <span style="font-size:12px;color:rgba(255,255,255,.6);white-space:nowrap">신청자관리 끌어놓기</span>
     <div class="header-sep"></div>
     <button class="btn-header btn-sync" onclick="syncData()">동기화</button>
     <button class="btn-header btn-logout" onclick="doLogout()">로그아웃</button>
@@ -2735,7 +2735,7 @@ tr.vc-left:hover{opacity:.75}
       <div class="pv-head"><div><div class="pv-h1">오후 분배</div><div class="pv-h1-sub">오후 2시 추가 분배 · 어제 계약 1건 = 1점, 오늘 오전 일계약 1건 = 2점 · <b>2점부터</b> 점수에 비례 · 대상 = 대전·유성(영어), 송내·인천(톡이즈)</div></div></div>
       <div class="af-srcs" id="afSrc"></div>
       <div class="af-warn hidden" id="afWarn"></div>
-      <div class="tg-help" style="margin-top:10px">파일은 이 화면 아무 곳에나 끌어놓으면 됩니다 — 오늘 15-7 일일성과, DB 분배 현황표 모두.</div>
+      <div class="tg-help" style="margin-top:10px">파일은 이 화면 아무 곳에나 끌어놓으면 됩니다 — 오늘 신청자관리(일마감), DB 분배 현황표 모두. 코드번호(R열)에 「IN」이 들어간 계약은 셈에서 뺍니다.</div>
     </div>
     <div class="pv-card">
       <div class="pv-head"><div class="tg-h2">코디별 수량</div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="pv-btn" id="afCopyBtn" onclick="afCopy()">복사</button><button class="pv-btn" id="afExcelBtn" onclick="afDownloadExcel()">코디명·DB개수 엑셀</button><button class="pv-btn pv-dark" id="afSheetBtn" onclick="afDownloadSheet()">현황표 수정본 다운로드</button></div></div>
@@ -22839,35 +22839,70 @@ function afParseSheet(wb,fileName,buf){
 }
 
 // ── 공용폴더 「15-7 일일성과」에서 기준일 직전 영업일 파일 ──
-async function afPerfDir(){
+// 어제 계약 = 신청자관리(일마감) 담당자(N열)별 건수. 코드번호(R열)에 「IN」이 들어간 계약은 뺀다(IN·고객센터IN·고객지원_IN 등)
+//  15-7 실계약에는 IN 계약이 섞여 있어 2026-12-01부터 이 파일로 바꿨다(사용자 지정)
+function afParseCont(wb,fileName){
+  const ws=wb.Sheets[wb.SheetNames[0]];if(!ws)return null;
+  const aoa=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:''});
+  const hi=aoa.findIndex(r=>r&&r.some(c=>String(c).trim()==='담당자')&&r.some(c=>String(c).trim()==='코드번호'));
+  if(hi<0)return null;
+  const h=aoa[hi].map(c=>String(c).trim()),col=(name,def)=>{const i=h.indexOf(name);return i>=0?i:def;};
+  const ci={k:col('고객키',3),m:col('담당자',13),d:col('신청일',15),code:col('코드번호',17),dd:col('분배일',41)};
+  const dayCnt={},recs=[];
+  for(let i=hi+1;i<aoa.length;i++){
+    const r=aoa[i];if(!r)continue;
+    const mgr=String(r[ci.m]||'').trim();if(!mgr)continue;
+    const d=spNormDay(r[ci.d]);if(d)dayCnt[d]=(dayCnt[d]||0)+1;
+    recs.push({k:String(r[ci.k]||'').trim(),mgr,d,dd:spNormDay(r[ci.dd]),isIn:String(r[ci.code]||'').includes('IN'),isRc:String(r[ci.code]||'').includes('재콜')});
+  }
+  if(!recs.length)return null;
+  const date=Object.keys(dayCnt).sort((a,b)=>dayCnt[b]-dayCnt[a])[0]||'';
+  const rows={},seen=new Set();let nIn=0,nAll=0,nDay=0;
+  for(const x of recs){
+    if(date&&x.d&&x.d!==date)continue;          // 일마감 파일 = 그날 신청분 (다른 날짜 행은 섞여 들어온 것으로 보고 뺀다)
+    if(x.k){if(seen.has(x.k))continue;seen.add(x.k);}
+    nAll++;
+    if(x.isIn){nIn++;continue;}
+    const name=afBare(x.mgr.replace(/\(종료\)/g,''));if(!name)continue;
+    const p=rows[name]||(rows[name]={center:afCenter(x.mgr),c:0,dc:0});
+    p.c++;
+    if(x.dd&&x.dd===x.d&&!x.isRc){p.dc++;nDay++;}   // 일계약 = 분배일(AP) = 신청일(P). 코드번호에 「재콜」이 있으면 분배일이 같아도 이전 계약(0점)
+  }
+  return {date,fileName,at:new Date().toISOString(),rows,nIn,nAll,nDay,kind:'cont'};
+}
+async function afContDir(){
   if(!window.showDirectoryPicker)return null;
   if(typeof spIdb!=='undefined'&&!spIdb&&typeof spOpenIDB==='function')await spOpenIDB();
   spDirHandle=spDirHandle||await spIdbGetHandle();
   if(!spDirHandle)return null;
   if(!await spVerifyPerm(spDirHandle,false))return 'perm';
-  try{return await spDirHandle.getDirectoryHandle('15-7 일일성과');}catch(e){}
-  for await(const [n,h] of spDirHandle.entries())if(h.kind==='directory'&&n.includes('일일성과'))return h;
+  try{return await spDirHandle.getDirectoryHandle('1-5 신청자관리(일마감)');}catch(e){}
+  for await(const [n,h] of spDirHandle.entries())if(h.kind==='directory'&&n.includes('신청자관리')&&n.includes('일마감'))return h;
   return 'nodir';
 }
+// 기준일 직전 영업일(주말·공휴일 제외)의 신청자관리_YYMMDD.xlsx (월 폴더 YYYY-MM 아래)
 async function afFindYest(base){
   afFolderMsg='';
   let dir;
-  try{dir=await afPerfDir();}catch(e){console.warn('오후 분배 폴더',e);dir=null;}
+  try{dir=await afContDir();}catch(e){console.warn('오후 분배 폴더',e);dir=null;}
   if(!dir){afFolderMsg='nohandle';return null;}
   if(dir==='perm'){afFolderMsg='perm';return null;}
   if(dir==='nodir'){afFolderMsg='nodir';return null;}
-  const files=[];
-  for await(const [n,h] of dir.entries()){
-    const m=n.match(/^(\d{4}-\d{2}-\d{2})_?(\d*)\.(xls|xlsx)$/i);
-    if(h.kind==='file'&&m&&!n.startsWith('~$'))files.push({n,h,d:m[1],ts:+m[2]||0});
-  }
-  // 파일명 날짜와 안쪽 날짜가 하루 어긋나는 파일(새벽 저장)이 있어 안쪽 날짜로 판정. 주말·공휴일 파일은 건너뛴다
-  const cand=files.filter(f=>f.d<=base).sort((a,b)=>b.d.localeCompare(a.d)||b.ts-a.ts);
-  for(const f of cand.slice(0,10)){
+  let t=new Date(base+'T00:00:00');
+  for(let tries=0;tries<10;tries++){
+    t=new Date(t.getFullYear(),t.getMonth(),t.getDate()-1);
+    const iso=`${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}-${String(t.getDate()).padStart(2,'0')}`;
+    if(afIsOff(iso))continue;
+    const want=`신청자관리_${iso.slice(2,4)}${iso.slice(5,7)}${iso.slice(8,10)}.xlsx`;
+    let fh=null;
+    try{const md=await dir.getDirectoryHandle(iso.slice(0,7));fh=await md.getFileHandle(want);}catch(e){}
+    if(!fh)try{fh=await dir.getFileHandle(want);}catch(e){}
+    if(!fh)continue;   // 그 영업일 파일이 없으면 하루 더 앞으로
     try{
-      const p=afParsePerf((await afFileAoa(await f.h.getFile())).aoa,f.n);
-      if(p&&p.date&&p.date<base&&!afIsOff(p.date)){p.src='공용폴더';return p;}
-    }catch(e){console.warn('일일성과 읽기',f.n,e);}
+      const wb=XLSX.read(await (await fh.getFile()).arrayBuffer(),{type:'array'});
+      const p=afParseCont(wb,want);
+      if(p){p.src='공용폴더';if(!p.date)p.date=iso;return p;}
+    }catch(e){console.warn('신청자관리 읽기',want,e);}
   }
   afFolderMsg='nofile';return null;
 }
@@ -22909,7 +22944,18 @@ async function afIngest(files){
         afToday=p;
         if(!afYestAuto&&afYest&&afYest.date>=p.date){afYestAuto=true;afYest=null;}
         msgs.push(`오늘 오전 성과: ${afFmtD(p.date)}`);
-      }else{afYest=p;afYestAuto=false;msgs.push(`어제 성과(직접 지정): ${afFmtD(p.date)}`);}
+      }else msgs.push(`${f.name}: 어제 계약은 신청자관리(일마감)로 세요 — 지난 15-7 파일은 쓰지 않아요`);
+      continue;
+    }
+    const ct=res.wb&&afParseCont(res.wb,f.name);
+    if(ct){
+      if(!ct.date){msgs.push(`${f.name}: 신청일을 못 찾았어요`);continue;}
+      ct.src='끌어놓음';
+      if(!afToday||ct.date>=afToday.date||ct.date>=afTodayISO()){
+        afToday=ct;
+        if(!afYestAuto&&afYest&&afYest.date>=ct.date){afYestAuto=true;afYest=null;}
+        msgs.push(`오늘 오전 일계약: ${afFmtD(ct.date)} 신청자관리 — 일계약 ${ct.nDay}건 (IN ${ct.nIn}건 제외)`);
+      }else{afYest=ct;afYestAuto=false;msgs.push(`어제 계약(직접 지정): ${afFmtD(ct.date)} 신청자관리 — IN ${ct.nIn}건 제외`);}
       continue;
     }
     const sh=res.wb&&afParseSheet(res.wb,f.name,buf);
@@ -22918,7 +22964,7 @@ async function afIngest(files){
       afSheet=sh;afTotOv={};
       msgs.push(`분배 현황표: ${sh.cols.map(c=>c.letter+' '+c.label).join(', ')}`);continue;
     }
-    msgs.push(`${f.name}: 일일성과도 분배 현황표도 아니에요`);
+    msgs.push(`${f.name}: 15-7 일일성과·신청자관리·분배 현황표 중 어느 것도 아니에요`);
   }
   afSaveState();
   afToast(msgs.join('\n'));
@@ -22988,15 +23034,15 @@ function afRender(){afRenderSrc();afRenderResult();afRenderEx();}
 function afRenderSrc(){
   const el=afEl('afSrc');if(!el)return;
   const base=afBase();
-  const yMsg={nohandle:'공용폴더가 연결돼 있지 않아요. <b>계열별성과</b> 탭에서 「09_WM_데일리 성과 RAW」 폴더를 연결하거나, 어제 파일을 여기에 끌어놓으세요.',perm:'공용폴더 접근 허용이 필요해요.',nodir:'공용폴더에서 「15-7 일일성과」 폴더를 못 찾았어요.',nofile:`「15-7 일일성과」에 ${afFmtD(base)} 이전 영업일 파일이 없어요.`}[afFolderMsg]||'';
-  const box=(ttl,p,extra,empty)=>`<div class="af-src${p?'':' af-src-empty'}"><div class="af-src-t">${ttl}</div>${p?`<div class="af-src-d">${afFmtD(p.date)}</div><div class="af-src-f">${p.src} · ${afEsc(p.fileName||'')}</div>`:`<div class="af-src-f">${empty}</div>`}${extra||''}</div>`;
+  const yMsg={nohandle:'공용폴더가 연결돼 있지 않아요. <b>계열별성과</b> 탭에서 「09_WM_데일리 성과 RAW」 폴더를 연결하거나, 어제 파일을 여기에 끌어놓으세요.',perm:'공용폴더 접근 허용이 필요해요.',nodir:'공용폴더에서 「1-5 신청자관리(일마감)」 폴더를 못 찾았어요.',nofile:`「1-5 신청자관리(일마감)」에 ${afFmtD(base)} 이전 영업일 파일이 없어요.`}[afFolderMsg]||'';
+  const box=(ttl,p,extra,empty)=>`<div class="af-src${p?'':' af-src-empty'}"><div class="af-src-t">${ttl}</div>${p?`<div class="af-src-d">${afFmtD(p.date)}</div><div class="af-src-f">${p.src} · ${afEsc(p.fileName||'')}</div>${p.kind==='cont'?`<div class="af-src-f">계약 ${(p.nAll-p.nIn).toLocaleString()}건 · IN ${p.nIn}건 제외</div>`:''}`:`<div class="af-src-f">${empty}</div>`}${extra||''}</div>`;
   const yExtra=afBusy?'<div class="af-src-f">⏳ 공용폴더 확인 중…</div>':
     (!afYestAuto?`<button class="pv-btn tg-mini" onclick="afUseAutoYest()">공용폴더 파일로 되돌리기</button>`:
      (afFolderMsg==='perm'?`<button class="pv-btn pv-dark tg-mini" onclick="afRefreshYest(true)">공용폴더 허용</button>`:
       `<button class="pv-btn tg-mini" onclick="afRefreshYest(true)">다시 찾기</button>`));
   const sh=afSheet;
   el.innerHTML=box('어제 계약 (×1점)',afYest,yExtra,yMsg||'파일 없음')+
-    box('오늘 오전 일계약 (×2점)',afToday,afToday?`<button class="pv-btn tg-mini" onclick="afClearToday()">지우기</button>`:'','<b>오늘 15-7 일일성과 파일을 끌어놓으세요</b>')+
+    box('오늘 오전 일계약 (×2점)',afToday,afToday?`<button class="pv-btn tg-mini" onclick="afClearToday()">지우기</button>`:'','<b>오늘 신청자관리(일마감) 파일을 끌어놓으세요</b><br>분배일 = 오늘인 계약만 2점 (IN·재콜 제외)')+
     `<div class="af-src${sh?'':' af-src-empty'}"><div class="af-src-t">DB 분배 현황표</div>${sh?`<div class="af-src-d" style="font-size:15px">${afEsc(sh.fileName)}</div><div class="af-src-f">${afEsc(sh.sheetName)} 시트 · 대상 열 ${sh.cols.map(c=>`<b>${c.letter}</b> ${afEsc(c.label)}`).join(', ')}</div><button class="pv-btn tg-mini" onclick="afClearSheet()">지우기</button>`:'<div class="af-src-f"><b>현황표 엑셀을 끌어놓으세요</b><br>「오후…」「…(영)」「…(톡)」 열만 다시 나눠요</div>'}</div>`;
   const w=[];
   if(afToday&&afToday.date!==afTodayISO())w.push(`오늘 오전 파일 날짜가 오늘이 아니에요 (${afFmtD(afToday.date)})`);
@@ -23026,12 +23072,11 @@ function afRenderResult(){
       h+=`<tr class="tg-sum"><td>합계</td><td></td><td></td><td class="n">${list.reduce((s,p)=>s+p.yc,0)}</td><td class="n">${list.reduce((s,p)=>s+p.td,0)}</td><td class="n">${P.S}</td>${P.cols.map((c,i)=>`<td class="n">${list.reduce((s,p)=>s+p.vals[c.c],0)} → ${P.colTot[i]}</td>`).join('')}${multi?`<td class="n">${P.total}</td>`:''}</tr>`;
       for(const p of list){
         const off=p.score<AF_MIN_SCORE;
-        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.bare)}</b>${p.found?'':' <span class="tg-tag">성과 없음</span>'}</td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b></td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
+        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.bare)}</b></td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b></td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
       }
       h+='</table></div>';
     }
     if(P.zero.length)h+=`<div class="tg-help">H그룹 → 0: ${P.zero.map(r=>afEsc(r.bare)+' ('+P.cols.map(c=>r.vals[c.c]).join('/')+' → 0)').join(', ')}</div>`;
-    if(P.notFound.length)h+=`<div class="tg-help">일일성과 파일에 없는 사람(0점 처리): ${P.notFound.map(afEsc).join(', ')}</div>`;
   }
   const untouched=afSheet.rows.filter(r=>!r.pool).length;
   h+=`<div class="tg-help" style="margin-top:12px">다른 센터(강동·당산 등) ${untouched}명, 대상 그룹이 아닌 사람, 제외 명단, 대상이 아닌 열은 현황표에 써놓은 값 그대로 둡니다.</div>`;
