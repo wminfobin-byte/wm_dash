@@ -5,3 +5,7 @@
 # OS
 Thumbs.db
 .DS_Store
+
+# 토큰·비밀번호 파일 (절대 커밋 금지)
+WM_dash_token.txt
+*_token.txt
