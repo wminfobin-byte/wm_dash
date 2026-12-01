@@ -22732,6 +22732,7 @@ const AF_MIN_SCORE=2, AF_W_YEST=1, AF_W_TODAY=2;
 const AF_POOLS={eng:{label:'영어',centers:['대전','유성']},tz:{label:'톡이즈',centers:['송내','인천']}};
 const afEl=id=>document.getElementById(id);
 const afEsc=v=>String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+let afCrdY=null, afCrdT=null, afHol=null;   // 톡이즈: 1-2 신용정보 보류(어제·오늘), 휴일 근무자
 let afInflow=null;   // 실제 유입 DB(DB수) 파일 건수 {fileName,eng,tz,other,n,from,to} — 건수만, 고객정보 없음
 let afToday=null, afYest=null, afYestAuto=true, afFolderMsg='', afBusy=false, afBound=false;
 let afSheet=null;     // 현황표 {fileName, buf, sheetName, sheetPath, rows:[{r,name,bare,center,pool,vals:{col:n},att}], cols:[{c,addr,label,pools}], tot:{col|pool:n}}
@@ -22771,10 +22772,10 @@ function afSaveExcludes(txt){
   afRender();
 }
 function afLoadState(){
-  try{const s=JSON.parse(localStorage.getItem('af_state')||'null');if(s){afToday=s.today||null;afInflow=s.inflow||null;if(s.yest&&!s.yestAuto){afYest=s.yest;afYestAuto=false;}}}catch(e){}
+  try{const s=JSON.parse(localStorage.getItem('af_state')||'null');if(s){afToday=s.today||null;afInflow=s.inflow||null;afCrdT=s.crdT||null;if(s.yest&&!s.yestAuto){afYest=s.yest;afYestAuto=false;}}}catch(e){}
 }
 function afSaveState(){
-  try{localStorage.setItem('af_state',JSON.stringify({today:afToday,inflow:afInflow,yest:afYestAuto?null:afYest,yestAuto:afYestAuto}));}catch(e){}
+  try{localStorage.setItem('af_state',JSON.stringify({today:afToday,inflow:afInflow,crdT:afCrdT,yest:afYestAuto?null:afYest,yestAuto:afYestAuto}));}catch(e){}
 }
 
 // ── 암호 걸린 엑셀(xlsx) 풀기 — 브라우저 안에서만 (ECMA-376 Agile 암호화 = 엑셀 2010 이후 '암호 설정') ──
@@ -22988,6 +22989,71 @@ function afParseInflow(wb,fileName){
   }
   return {fileName,eng,tz,other,otherT,n:eng+tz+other,from,to,w,low5,cat,units};
 }
+// 톡이즈: 1-2 고객관리의 고객상태 「신용정보 보류」도 계약으로 센다 — OB담당자(H열)별 건수 + 고객키(신청자관리와 중복 제거)
+function afParseCrd(wb,fileName){
+  const ws=wb.Sheets[wb.SheetNames[0]];if(!ws)return null;
+  const aoa=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:''});
+  const hi=aoa.findIndex(r=>r&&r.some(c=>String(c).trim()==='고객상태')&&r.some(c=>String(c).trim()==='고객키'));
+  if(hi<0)return null;
+  const h=aoa[hi].map(c=>String(c).trim()),col=(n,d)=>{const i=h.indexOf(n);return i>=0?i:d;};
+  const ci={k:col('고객키',6),ob:7,d:8,st:col('고객상태',29)};
+  const dayCnt={},rows={};let n=0;
+  for(let i=hi+1;i<aoa.length;i++){
+    const r=aoa[i];if(!r)continue;
+    const d=spNormDay(r[ci.d]);if(d)dayCnt[d]=(dayCnt[d]||0)+1;
+    if(String(r[ci.st]||'').replace(/\s/g,'')!=='신용정보보류')continue;
+    const name=afBare(String(r[ci.ob]||'').replace(/\(종료\)/g,''));if(!name)continue;
+    (rows[name]=rows[name]||[]).push(String(r[ci.k]||'').trim());n++;
+  }
+  const date=Object.keys(dayCnt).sort((a,b)=>dayCnt[b]-dayCnt[a])[0]||'';
+  return {date,fileName,rows,n,kind:'crd'};
+}
+async function afSubDir(test){
+  if(!window.showDirectoryPicker)return null;
+  if(typeof spIdb!=='undefined'&&!spIdb&&typeof spOpenIDB==='function')await spOpenIDB();
+  spDirHandle=spDirHandle||await spIdbGetHandle();
+  if(!spDirHandle||!await spVerifyPerm(spDirHandle,false))return null;
+  for await(const [n,h] of spDirHandle.entries())if(h.kind==='directory'&&test(n))return h;
+  return null;
+}
+// 1-2 고객관리 DB수/YYYY-MM/WM_고객관리_YYYY-MM-DD.xlsx
+async function afFindCrd(iso){
+  try{
+    const dir=await afSubDir(n=>n.startsWith('1-2'));if(!dir)return null;
+    const want=`WM_고객관리_${iso}.xlsx`;let fh=null;
+    try{fh=await (await dir.getDirectoryHandle(iso.slice(0,7))).getFileHandle(want);}catch(e){}
+    if(!fh)try{fh=await dir.getFileHandle(want);}catch(e){}
+    if(!fh)return null;
+    const p=afParseCrd(XLSX.read(await (await fh.getFile()).arrayBuffer(),{type:'array'}),want);
+    if(p){p.src='공용폴더';if(!p.date)p.date=iso;}
+    return p;
+  }catch(e){console.warn('1-2 고객관리',e);return null;}
+}
+// 휴일 근무자: 2-8 그룹표기엑셀/WM_근태보고_그룹_YYYYMM.xls에서 직전 영업일과 기준일 사이 휴일(주말·공휴일)에 근무한 톡이즈 인원
+const AF_NOWORK=/연차|휴가|결근|장기공석|경조/;
+async function afFindHoliday(prevISO,baseISO){
+  const days=[];
+  for(let t=new Date(prevISO+'T00:00:00');;){t=new Date(t.getFullYear(),t.getMonth(),t.getDate()+1);const iso=`${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}-${String(t.getDate()).padStart(2,'0')}`;if(iso>=baseISO)break;days.push(iso);}
+  const res={days,names:{},src:''};
+  if(!days.length)return res;
+  try{
+    const dir=await afSubDir(n=>n.startsWith('2-8'));if(!dir)return null;
+    const files=[];
+    for(const ym of [...new Set(days.map(d=>d.slice(0,4)+d.slice(5,7)))]){
+      let fh=null;for await(const [n,h] of dir.entries())if(h.kind==='file'&&n.includes('근태보고')&&n.includes(ym))fh=h;
+      if(!fh)continue;files.push(fh.name);
+      const wb=XLSX.read(await (await fh.getFile()).arrayBuffer(),{type:'array'});
+      const aoa=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:'',raw:false});
+      const h=(aoa[0]||[]).map(c=>String(c).trim()),ni=h.indexOf('이름');
+      for(const d of days.filter(d=>d.slice(0,4)+d.slice(5,7)===ym)){
+        const j=h.findIndex(c=>c.startsWith(d.slice(5,7)+'/'+d.slice(8,10)));if(j<0)continue;
+        for(const r of aoa.slice(1)){const v=String(r[j]||'').trim();if(!v||AF_NOWORK.test(v))continue;const b=afBare(String(r[ni>=0?ni:4]));if(b)(res.names[b]=res.names[b]||[]).push(d.slice(5));}
+      }
+    }
+    res.src=files.join(', ');
+  }catch(e){console.warn('근태',e);return null;}
+  return res;
+}
 // 어제 계약 = 신청자관리(일마감) 담당자(N열)별 건수. 코드번호(R열)에 「IN」이 들어간 계약은 뺀다(IN·고객센터IN·고객지원_IN 등)
 //  15-7 실계약에는 IN 계약이 섞여 있어 2026-12-01부터 이 파일로 바꿨다(사용자 지정)
 function afParseCont(wb,fileName){
@@ -23006,18 +23072,21 @@ function afParseCont(wb,fileName){
   }
   if(!recs.length)return null;
   const date=Object.keys(dayCnt).sort((a,b)=>dayCnt[b]-dayCnt[a])[0]||'';
-  const rows={},seen=new Set();let nIn=0,nAll=0,nDay=0;
+  const rows={},seen=new Set(),keys=[];let nIn=0,nAll=0,nDay=0;
   for(const x of recs){
     if(date&&x.d&&x.d!==date)continue;          // 일마감 파일 = 그날 신청분 (다른 날짜 행은 섞여 들어온 것으로 보고 뺀다)
     if(x.k){if(seen.has(x.k))continue;seen.add(x.k);}
     nAll++;
+    const name=afBare(x.mgr.replace(/\(종료\)/g,''));
+    if(name){const q=rows[name]||(rows[name]={center:afCenter(x.mgr),c:0,dc:0,ci:0});q.ci=(q.ci||0)+(x.isIn?1:0);}   // ci = IN 계약(톡이즈만 셈)
+    if(x.k)keys.push(x.k);
     if(x.isIn){nIn++;continue;}
-    const name=afBare(x.mgr.replace(/\(종료\)/g,''));if(!name)continue;
-    const p=rows[name]||(rows[name]={center:afCenter(x.mgr),c:0,dc:0});
+    if(!name)continue;
+    const p=rows[name];
     p.c++;
     if(x.dd&&x.dd===x.d&&!x.isRc){p.dc++;nDay++;}   // 일계약 = 분배일(AP) = 신청일(P). 코드번호에 「재콜」이 있으면 분배일이 같아도 이전 계약(0점)
   }
-  return {date,fileName,at:new Date().toISOString(),rows,nIn,nAll,nDay,kind:'cont'};
+  return {date,fileName,at:new Date().toISOString(),rows,nIn,nAll,nDay,keys,kind:'cont'};
 }
 async function afContDir(){
   if(!window.showDirectoryPicker)return null;
@@ -23067,7 +23136,12 @@ async function afRefreshYest(request){
   if(request&&spDirHandle&&!await spVerifyPerm(spDirHandle,true)){afRender();return;}
   if(!afYestAuto&&afYest){afRender();return;}
   afBusy=true;afRender();
-  try{afYest=await afFindYest(afBase());}finally{afBusy=false;}
+  try{
+    afYest=await afFindYest(afBase());
+    afCrdY=afYest?await afFindCrd(afYest.date):null;
+    afHol=afYest?await afFindHoliday(afYest.date,afBase()):null;
+    if(!afCrdT||afCrdT.date!==afBase()){const t=await afFindCrd(afBase());if(t)afCrdT=t;}
+  }finally{afBusy=false;}
   afRender();
 }
 function afBase(){return (afToday&&afToday.date)||afTodayISO();}
@@ -23097,6 +23171,11 @@ async function afIngest(files){
       }else msgs.push(`${f.name}: 어제 계약은 신청자관리(일마감)로 세요 — 지난 15-7 파일은 쓰지 않아요`);
       continue;
     }
+    const crd=res.wb&&afParseCrd(res.wb,f.name);
+    if(crd){crd.src='끌어놓음';
+      if(afYest&&crd.date===afYest.date){afCrdY=crd;msgs.push(`어제 1-2 고객관리: 신용정보 보류 ${crd.n}건`);}
+      else{afCrdT=crd;msgs.push(`오늘 1-2 고객관리(${afFmtD(crd.date)}): 신용정보 보류 ${crd.n}건`);}
+      continue;}
     const inf=res.wb&&afParseInflow(res.wb,f.name);
     if(inf){afInflow=inf;afTotOv={};msgs.push(`실제 유입 DB: 영어 ${inf.eng}건 · 톡이즈 ${inf.tz}건${inf.other?` · 기타 ${inf.other}건(안 나눔)`:''}`);continue;}
     const ct=res.wb&&afParseCont(res.wb,f.name);
@@ -23130,6 +23209,15 @@ function afUseAutoYest(){afYestAuto=true;afYest=null;afSaveState();afRefreshYest
 function afSetTot(key,v){const s=String(v).trim();if(s==='')delete afTotOv[key];else afTotOv[key]=Math.max(0,Math.round(afNum(s)));afRenderResult();}
 
 // ── 계산 ──
+function afScoreTz(bare){
+  const y=afYest&&afYest.rows[bare],t=afToday&&afToday.rows[bare];
+  const crd=(c,ks)=>{const a=c&&c.rows[bare];if(!a)return 0;const set=new Set(ks||[]);return a.filter(k=>!k||!set.has(k)).length;};
+  const yc=(y?y.c+(y.ci||0):0)+crd(afCrdY,afYest&&afYest.keys),td=(t?t.c+(t.ci||0):0)+crd(afCrdT,afToday&&afToday.keys);
+  const hol=!!(afHol&&afHol.names[bare]);
+  let score=yc+td;if(hol&&score<1)score=1;
+  return {yc,td,score,hol,found:!!(y||t)};
+}
+function afMinScore(pk){return pk==='tz'?1:AF_MIN_SCORE;}
 function afScoreOf(bare){
   const y=afYest&&afYest.rows[bare], t=afToday&&afToday.rows[bare];
   const yc=y?y.c:0, td=t?t.dc:0;
@@ -23209,8 +23297,9 @@ function afAllocate(){
     const gs=afGroupSet(pk);
     const zero=all.filter(r=>AF_ZERO_GROUPS.has(r.grp.toUpperCase())&&!ex.has(r.bare));
     zero.forEach(r=>cols.forEach(c=>out.changes.set(c.letter+r.r,{old:r.vals[c.c],nw:0})));
-    const cand=all.filter(r=>!AF_ZERO_GROUPS.has(r.grp.toUpperCase())&&!ex.has(r.bare)&&(!gs.size||gs.has(r.grp.toUpperCase()))&&(r.att||cols.some(c=>r.vals[c.c]>0))).map(r=>Object.assign({},r,afScoreOf(r.bare)));
-    const elig=cand.filter(p=>p.score>=AF_MIN_SCORE).sort((a,b)=>b.score-a.score||a.bare.localeCompare(b.bare,'ko'));
+    const cand=all.filter(r=>!AF_ZERO_GROUPS.has(r.grp.toUpperCase())&&!ex.has(r.bare)&&(!gs.size||gs.has(r.grp.toUpperCase()))&&(r.att||cols.some(c=>r.vals[c.c]>0))).map(r=>Object.assign({},r,pk==='tz'?afScoreTz(r.bare):afScoreOf(r.bare)));
+    const MS=afMinScore(pk);
+    const elig=cand.filter(p=>p.score>=MS).sort((a,b)=>b.score-a.score||a.bare.localeCompare(b.bare,'ko'));
     // 나눌 수량 = 이번에 다시 쓰는 사람(대상 후보 + H그룹)에게 써놓은 값의 합 — 그대로 두는 사람 몫은 건드리지 않는다
     const touched=new Set(cand.map(p=>p.r).concat(zero.map(r=>r.r)));
     if(pk==='eng'&&afInflow&&afInflow.eng>0&&afInflow.units){out.pools[pk]=afAllocRoles(pk,cols,all,ex,out);continue;}
@@ -23227,10 +23316,10 @@ function afAllocate(){
       a.forEach((v,i)=>{by[i][c.c]=v;rem[i]-=v;});
     });
     elig.forEach((p,i)=>{p.total=tot[i];p.by=by[i];});
-    cand.filter(p=>p.score<AF_MIN_SCORE).forEach(p=>{p.total=0;p.by={};cols.forEach(c=>p.by[c.c]=0);});
+    cand.filter(p=>p.score<MS).forEach(p=>{p.total=0;p.by={};cols.forEach(c=>p.by[c.c]=0);});
     cand.forEach(p=>cols.forEach(c=>out.changes.set(c.letter+p.r,{old:p.vals[c.c],nw:p.by[c.c]})));
     const notFound=cand.filter(p=>!p.found).map(p=>p.bare);
-    out.pools[pk]={infCol,infN,zero:zero.filter(r=>cols.some(c=>r.vals[c.c]>0)),cols,colTot,total,elig,rest:cand.filter(p=>p.score<AF_MIN_SCORE).sort((a,b)=>b.score-a.score||a.bare.localeCompare(b.bare,'ko')),S:elig.reduce((s,p)=>s+p.score,0),notFound};
+    out.pools[pk]={infCol,infN,zero:zero.filter(r=>cols.some(c=>r.vals[c.c]>0)),cols,colTot,total,elig,MS,rest:cand.filter(p=>p.score<MS).sort((a,b)=>b.score-a.score||a.bare.localeCompare(b.bare,'ko')),S:elig.reduce((s,p)=>s+p.score,0),notFound};
   }
   return out;
 }
@@ -23271,6 +23360,10 @@ function afRenderResult(){
     const multi=P.cols.length>1;
     h+=`<div class="tg-h3" style="margin-top:6px">${AF_POOLS[pk].label} <span class="tg-src">(${AF_POOLS[pk].centers.join('·')})</span><label class="af-tot" style="margin-left:14px"><span class="tg-src">대상 그룹(${afSheet.grpLetter}열)</span><input class="pv-input tg-in" style="width:70px" value="${afEsc(afGroups()[pk])}" placeholder="전체" onchange="afSetGroups('${pk}',this.value)"></label></div>`;
     h+=`<div class="af-tots">${P.cols.map((c,i)=>{const k=c.c+'|'+pk;const ov=k in afTotOv;return `<label class="af-tot"><span>${c.letter} ${afEsc(c.label)}</span><input class="pv-input tg-in" type="number" min="0" style="width:80px;text-align:right${ov?';border-color:#4361ee':''}" value="${P.colTot[i]}" onchange="afSetTot('${k}',this.value)"> 건${!ov&&i===P.infCol?' <span class="tg-src">← 실제 유입 DB</span>':''}${ov?` <button class="pv-btn tg-x" title="현황표 합계로" onclick="afSetTot('${k}','')">↺</button>`:''}</label>`;}).join('')}</div>`;
+    if(pk==='tz'){
+      const hs=afHol?Object.keys(afHol.names):[];
+      h+=`<div class="tg-help">톡이즈 점수 = 어제(직전 영업일) 계약 + 오늘 오전 계약(신규·이전 DB 모두, IN 포함) + 1-2 고객관리 「신용정보 보류」, 합계 1건 이상이면 건수 비례. 신용정보 보류: 어제 ${afCrdY?afCrdY.n+'건':'<b>파일 없음</b>'} · 오늘 ${afCrdT?afCrdT.n+'건':'<b>파일 없음 — 오늘 1-2 고객관리를 끌어놓으세요</b>'}${afHol&&afHol.days.length?` · 휴일(${afHol.days.map(d=>d.slice(5)).join(', ')}) 근무 ${hs.length}명은 최소 1건으로 대상 포함`:''}</div>`;
+    }
     if(P.roleMode){
       const R=afRoles(),O=afOpts(),Q=P.parts,wi=afInflow.w,inp=(k,v,w)=>`<input class="pv-input tg-in" style="width:${w||60}px" value="${afEsc(v)}" onchange="afSetRole('${k}',this.value)">`;
       h+=`<div class="af-tots"><label class="af-tot"><span>W그룹(I열)</span>${inp('w',R.w)}</label><label class="af-tot"><span>N그룹</span>${inp('n',R.n)}</label><label class="af-tot"><span>H그룹</span>${inp('h',R.h)}</label>
@@ -23291,12 +23384,12 @@ function afRenderResult(){
     if(P.total&&!P.elig.length)h+=`<div class="af-warn">⚠ 2점 이상인 사람이 없어 ${P.total}건이 나눠지지 않아요.</div>`;
     const list=P.elig.concat(P.rest);
     if(list.length){
-      h+=`<div class="tg-scroll"><table class="tg-tbl af-tbl"><tr><th>코디명</th><th>센터</th><th>그룹</th><th>어제 계약</th><th>오늘 오전<br>일계약</th><th>점수</th>${P.cols.map(c=>`<th>${c.letter} ${afEsc(c.label)}<br><span class="tg-src">써놓은 값 → 변경</span></th>`).join('')}${multi?'<th>합계</th>':''}</tr>`;
+      h+=`<div class="tg-scroll"><table class="tg-tbl af-tbl"><tr><th>코디명</th><th>센터</th><th>그룹</th><th>어제 계약</th><th>${pk==='tz'?'오늘 오전<br>계약':'오늘 오전<br>일계약'}</th><th>점수</th>${P.cols.map(c=>`<th>${c.letter} ${afEsc(c.label)}<br><span class="tg-src">써놓은 값 → 변경</span></th>`).join('')}${multi?'<th>합계</th>':''}</tr>`;
       h+=`<tr class="tg-sum"><td>합계</td><td></td><td></td><td class="n">${list.reduce((s,p)=>s+p.yc,0)}</td><td class="n">${list.reduce((s,p)=>s+p.td,0)}</td><td class="n">${P.S}</td>${P.cols.map((c,i)=>`<td class="n">${list.reduce((s,p)=>s+p.vals[c.c],0)} → ${P.colTot[i]}</td>`).join('')}${multi?`<td class="n">${P.total}</td>`:''}</tr>`;
       for(const p of list){
-        const off=P.roleMode?!p.amt:p.score<AF_MIN_SCORE;
+        const off=P.roleMode?!p.amt:p.score<(P.MS||AF_MIN_SCORE);
         const catTxt=P.catMode&&p.cat?P.cats.filter(x=>p.cat[x.key]).map(x=>`${x.label.replace('계열','')} ${p.cat[x.key]}`).join(' · '):'';
-        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.bare)}</b></td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}${p.role==='W'?` <span class="tg-src">오전 ${p.am}</span>`:''}${p.role?` <span class="tg-src">${p.role}${p.how?'·'+p.how:''}</span>`:''}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b>${catTxt?`<div class="tg-src" style="white-space:nowrap">${catTxt}</div>`:''}</td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
+        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.bare)}</b>${p.hol?' <span class="tg-tag">휴일근무</span>':''}</td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}${p.role==='W'?` <span class="tg-src">오전 ${p.am}</span>`:''}${p.role?` <span class="tg-src">${p.role}${p.how?'·'+p.how:''}</span>`:''}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b>${catTxt?`<div class="tg-src" style="white-space:nowrap">${catTxt}</div>`:''}</td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
       }
       h+='</table></div>';
     }
