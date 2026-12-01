@@ -4307,7 +4307,7 @@ async function _doSyncUpload(token){
     const gdData=keepRemote.has('gd')?null:{files:(Array.isArray(gdSyncFiles)?gdSyncFiles.map(wmEncFile):gdSyncFiles),results:gdResultsSync};
 
     // localStorage 이력 데이터
-    const lsKeys=['ngroup_streak_data','ngroup_streak_adj','ngroup_history','ngroup_history_times','ngroup_history_start','cd_member_history','gd_init_uploaded','gd_streak_adj','gd_promotion_enabled','gd_long_absent_include','gd_contract_adj','gd_cancel_adj','gd_db_adj','gd_db_rules','pv_views','tg_cfg','tg_season','af_exclude','af_groups'];
+    const lsKeys=['ngroup_streak_data','ngroup_streak_adj','ngroup_history','ngroup_history_times','ngroup_history_start','cd_member_history','gd_init_uploaded','gd_streak_adj','gd_promotion_enabled','gd_long_absent_include','gd_contract_adj','gd_cancel_adj','gd_db_adj','gd_db_rules','pv_views','tg_cfg','tg_season','af_exclude','af_groups','af_roles','af_opts'];
     const lsData={};lsKeys.forEach(k=>{const v=localStorage.getItem(k);if(v)lsData[k]=v;});
 
     // (일자별 성과 탭 삭제됨 — 싱크 제외)
@@ -22756,6 +22756,12 @@ function afExcludes(){let s='';try{s=localStorage.getItem('af_exclude')||'';}cat
 // 대상 그룹 = 현황표 「그룹」 열(I열) 값. 사업부별, 쉼표로 여러 개, 비우면 그룹 무관. 기본 영어 = A·W
 //  0 그룹 = 무조건 0으로 쓰는 그룹(H). 대상도 0 그룹도 아닌 그룹(B·C·D 등)은 써놓은 값 그대로
 const AF_DEFAULT_GROUPS={eng:'A, W',tz:''}, AF_ZERO_GROUPS=new Set(['H']);
+// 영어 오후 분배 역할 (실제 유입 DB 파일이 있을 때): 현황표 I열 값 → W / N / H
+const AF_DEFAULT_ROLES={w:'A, W',n:'B',h:'C, H'}, AF_DEFAULT_OPTS={hPer:10,base:false,baseN:2};
+function afRoles(){let g={};try{g=JSON.parse(localStorage.getItem('af_roles')||'{}')||{};}catch(e){}return Object.assign({},AF_DEFAULT_ROLES,g);}
+function afOpts(){let g={};try{g=JSON.parse(localStorage.getItem('af_opts')||'{}')||{};}catch(e){}return Object.assign({},AF_DEFAULT_OPTS,g);}
+function afSetRole(k,v){const g=afRoles();g[k]=String(v||'').trim();try{localStorage.setItem('af_roles',JSON.stringify(g));}catch(e){}if(typeof wmSyncMarkDirty==='function')try{wmSyncMarkDirty();}catch(e){}afRenderResult();}
+function afSetOpt(k,v){const g=afOpts();g[k]=k==='base'?!!v:Math.max(0,parseInt(v,10)||0);try{localStorage.setItem('af_opts',JSON.stringify(g));}catch(e){}if(typeof wmSyncMarkDirty==='function')try{wmSyncMarkDirty();}catch(e){}afRenderResult();}
 function afGroups(){let g={};try{g=JSON.parse(localStorage.getItem('af_groups')||'{}')||{};}catch(e){}return Object.assign({},AF_DEFAULT_GROUPS,g);}
 function afGroupSet(pk){const v=afGroups()[pk]||'';return new Set(v.split(/[,\s]+/).map(x=>x.trim().toUpperCase()).filter(Boolean));}
 function afSetGroups(pk,v){const g=afGroups();g[pk]=String(v||'').trim();try{localStorage.setItem('af_groups',JSON.stringify(g));}catch(e){}if(typeof wmSyncMarkDirty==='function')try{wmSyncMarkDirty();}catch(e){}afRenderResult();}
@@ -22925,6 +22931,13 @@ function afParseSheet(wb,fileName,buf){
     if(gc<0)gc=8-rg.s.c;
     const cols=[];
     (aoa[best]||[]).forEach((v,c)=>{const pools=typeof v==='string'&&afColPools(v);if(pools)cols.push({c,label:String(v).trim(),pools,letter:XLSX.utils.encode_col(c+rg.s.c)});});
+    const cats=[];
+    {const hr=aoa[best]||[],oc=hr.findIndex(v=>typeof v==='string'&&v.trim().startsWith('오후'));
+     if(oc>=0)for(let c=oc+1;c<hr.length;c++){
+       const v=String(hr[c]==null?'':hr[c]).replace(/\s+/g,' ').trim();let key='';
+       if(v==='홈페이지')key='hp';else if(v==='브랜드 검색')key='br';else{const m=v.match(/^ML (\d)계열$/);if(m)key='ml'+m[1];}
+       if(key&&!cats.some(x=>x.key===key))cats.push({key,c,label:v,letter:XLSX.utils.encode_col(c+rg.s.c)});
+     }}
     const rows=[];
     aoa.forEach((r,i)=>{
       const raw=r&&r[nc];if(typeof raw!=='string'||!/^\s*\(R_/.test(raw))return;
@@ -22932,10 +22945,11 @@ function afParseSheet(wb,fileName,buf){
       const vals={};cols.forEach(col=>{vals[col.c]=afNum(r[col.c]);});
       const att=(r||[]).some(v=>typeof v==='string'&&v.trim()==='출근');
       const grp=String((r||[])[gc]==null?'':r[gc]).trim();
-      rows.push({r:i+rg.s.r+1,raw:raw.trim(),bare:afBare(raw),center,pool,grp,vals,att});
+      const cv={};cats.forEach(x=>{cv[x.key]=afNum(r[x.c]);});
+      rows.push({r:i+rg.s.r+1,raw:raw.trim(),bare:afBare(raw),center,pool,grp,vals,cv,att});
     });
     // 시트 XML 경로 (내려받을 때 그 칸만 고쳐 쓴다)
-    return {fileName,buf,sheetName:sn,headRow:best+rg.s.r+1,grpLetter:XLSX.utils.encode_col(gc+rg.s.c),cols,rows};
+    return {fileName,buf,sheetName:sn,headRow:best+rg.s.r+1,grpLetter:XLSX.utils.encode_col(gc+rg.s.c),cols,cats,rows};
   }
   return null;
 }
@@ -22947,17 +22961,29 @@ function afParseInflow(wb,fileName){
   const aoa=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:''});
   const hi=aoa.findIndex(r=>r&&r.some(c=>String(c).trim()==='제품(코드)타입')&&r.some(c=>String(c).trim()==='유입일'));
   if(hi<0)return null;
-  const h=aoa[hi].map(c=>String(c).trim()),ti=h.indexOf('제품(코드)타입'),di=h.indexOf('유입일');
+  const h=aoa[hi].map(c=>String(c).trim()),ti=h.indexOf('제품(코드)타입'),di=h.indexOf('유입일'),ci=h.indexOf('코드'),si=h.indexOf('ML계열');
+  const cat={};   // 항목(hp·br·ml0~6)별 {w: W그룹 몫, o: 그 밖}
   let eng=0,tz=0,other=0,from='',to='';const otherT={};
+  // 영어 중 W그룹 몫 = 0~2계열 · 홈페이지 · 브랜드검색 · 타임보드 더위크 (하나라도 해당), 하위 = 그 밖의 5계열
+  const w={n:0,se02:0,hp:0,brand:0,tbwk:0};let low5=0;
   for(let i=hi+1;i<aoa.length;i++){
     const r=aoa[i];if(!r||!r.some(c=>c!==''))continue;
-    const t=String(r[ti]||'').trim();
-    if(t.includes('톡이즈'))tz++;else if(t.includes('뇌새김'))eng++;else{other++;otherT[t||'(빈값)']=(otherT[t||'(빈값)']||0)+1;}
+    const t=String(r[ti]||'').trim(),code=ci>=0?String(r[ci]||'').toLowerCase():'';
+    const isHp=/(^|[^a-z])hp2?_in/.test(code);   // 홈페이지(hp_in·hp2_in)는 제품(코드)타입이 공란 → 영어
+    if(t.includes('톡이즈'))tz++;else if(t.includes('뇌새김')||(!t&&isHp)){
+      eng++;
+      const sv=si>=0?String(r[si]).trim():'',se=sv===''?NaN:+sv;
+      const f={se02:se<=2,hp:isHp,brand:code.includes('brand'),tbwk:/_tb(_|$)/.test(code)&&t.includes('더위크')};
+      const isW=f.se02||f.hp||f.brand||f.tbwk;
+      if(isW){w.n++;for(const k in f)if(f[k])w[k]++;}else if(se===5)low5++;
+      const key=isHp?'hp':f.brand?'br':isNaN(se)?'ml5':'ml'+Math.min(6,Math.max(0,se));   // ML계열 빈값은 하위(5)로
+      const o=cat[key]||(cat[key]={w:0,o:0});if(isW)o.w++;else o.o++;
+    }else{other++;otherT[t||'(빈값)']=(otherT[t||'(빈값)']||0)+1;}
     const v=r[di];let d='';
     if(typeof v==='number'){const x=new Date(Math.round((v-25569)*864e5));d=x.toISOString().slice(0,16).replace('T',' ');}else d=String(v).slice(0,16);
     if(d){if(!from||d<from)from=d;if(!to||d>to)to=d;}
   }
-  return {fileName,eng,tz,other,otherT,n:eng+tz+other,from,to};
+  return {fileName,eng,tz,other,otherT,n:eng+tz+other,from,to,w,low5,cat};
 }
 // 어제 계약 = 신청자관리(일마감) 담당자(N열)별 건수. 코드번호(R열)에 「IN」이 들어간 계약은 뺀다(IN·고객센터IN·고객지원_IN 등)
 //  15-7 실계약에는 IN 계약이 섞여 있어 2026-12-01부터 이 파일로 바꿨다(사용자 지정)
@@ -23117,6 +23143,61 @@ function afLRM(total,items,wKey,cap){
   for(let k=0;left>0&&k<ord.length*3;k++){const i=ord[k%ord.length];if(cap&&out[i]>=cap[i])continue;out[i]++;left--;}
   return out;
 }
+// 영어 + 실제 유입 DB: ① W그룹 = 0~2계열·홈페이지·브랜드검색·타임보드 더위크 전부를 균등 ② H그룹 = 5계열 1인 N개
+//  ③ N그룹 = 나머지 — (켜면) 2점 미만에게 기본 N개, 남은 수량을 2점 이상자에게 점수 비례. 「오후」 열만 고친다
+function afAllocRoles(pk,cols,all,ex,out){
+  const ci=Math.max(0,cols.findIndex(c=>c.label.includes('오후'))),col=cols[ci];
+  const R=afRoles(),O=afOpts(),set=v=>new Set(String(v).toUpperCase().split(/[,\s]+/).filter(Boolean));
+  const ws=set(R.w),hs=set(R.h),ns=set(R.n);
+  const roleOf=g=>{g=String(g).toUpperCase();return ws.has(g)?'W':hs.has(g)?'H':ns.has(g)?'N':'';};
+  const ppl=all.filter(r=>!ex.has(r.bare)&&roleOf(r.grp)&&(r.att||r.vals[col.c]>0)).map(r=>Object.assign({},r,afScoreOf(r.bare),{role:roleOf(r.grp),one:1}));
+  const W=ppl.filter(p=>p.role==='W'),H=ppl.filter(p=>p.role==='H'),N=ppl.filter(p=>p.role==='N');
+  const k=col.c+'|'+pk,E=k in afTotOv?afTotOv[k]:afInflow.eng;
+  const put=(arr,tot,w,how)=>{const a=afLRM(tot,arr,w);arr.forEach((p,i)=>{p.amt=a[i];p.how=how;});return a.reduce((x,y)=>x+y,0);};
+  const wTot=W.length?put(W,Math.min(afInflow.w.n,E),'one','W 균등'):0;
+  const hTot=put(H,Math.min(O.hPer*H.length,E-wTot),'one','5계열');
+  let rest=E-wTot-hTot;
+  const N0=N.filter(p=>p.score<AF_MIN_SCORE),N2=N.filter(p=>p.score>=AF_MIN_SCORE);
+  const bTot=O.base&&N0.length?put(N0,Math.min(O.baseN*N0.length,rest),'one','기본'):(N0.forEach(p=>{p.amt=0;p.how='';}),0);
+  rest-=bTot;
+  const nTot=N2.length?put(N2,rest,'score','점수'):0;
+  const cats=afSheet.cats||[],C=afInflow.cat;
+  if(cats.length&&C){
+    // 항목별 남은 건수: W그룹 몫(w)과 나머지(o)를 따로
+    const left={},have=new Set(cats.map(x=>x.key));
+    for(const k in C){const kk=have.has(k)?k:'ml5';left[kk]=left[kk]||{w:0,o:0};left[kk].w+=C[k].w;left[kk].o+=C[k].o;}
+    const take=(arr,src,order)=>{   // 사람별 총량(amt)을 항목 순서대로 채운다 — 항목마다 남은 몫에 비례
+      const rem=arr.map(p=>p.amt);arr.forEach(p=>p.cat={});
+      for(const k of order){const L=left[k];if(!L||!L[src])continue;
+        const need=rem.reduce((a,b)=>a+b,0);if(!need)break;
+        const n=Math.min(L[src],need),a=afLRM(n,arr.map((p,i)=>({bare:p.bare,score:p.score,r:rem[i]})),'r',rem);
+        a.forEach((v,i)=>{if(v){arr[i].cat[k]=(arr[i].cat[k]||0)+v;rem[i]-=v;}});L[src]-=n;}
+      return rem.reduce((a,b)=>a+b,0);
+    };
+    const keys=cats.map(x=>x.key);
+    let miss=take(W,'w',keys);
+    // W 몫이 남으면(W 인원 없음 등) 나머지 쪽으로 돌린다
+    for(const k in left){left[k].o+=left[k].w;left[k].w=0;}
+    miss+=take(H,'o',['ml5','ml6','ml4','ml3','ml2','ml1','ml0','br','hp']);
+    miss+=take(N0.filter(p=>p.amt),'o',['ml5','ml6','ml4','ml3','ml2','ml1','ml0','br','hp']);
+    miss+=take(N2,'o',['hp','br','ml0','ml1','ml2','ml3','ml4','ml5','ml6']);
+    N0.filter(p=>!p.amt).forEach(p=>p.cat={});
+    ppl.forEach(p=>{
+      cats.forEach(x=>{const nw=p.cat[x.key]||0;out.changes.set(x.letter+p.r,{old:p.cv[x.key],nw});});
+      if(p.vals[col.c])out.changes.set(col.letter+p.r,{old:p.vals[col.c],nw:0});   // 영어는 항목 열에 쓰고 「오후 일반」은 비운다
+    });
+    const ord={W:0,H:1,N:2};
+    const list=ppl.sort((a,b)=>ord[a.role]-ord[b.role]||b.score-a.score||a.bare.localeCompare(b.bare,'ko'));
+    list.forEach(p=>{p.total=p.amt;p.by={[col.c]:p.amt};});
+    return {roleMode:true,catMode:true,cats,infCol:0,infN:E,cols:[col],colTot:[E],total:E,elig:list,rest:[],S:N2.reduce((s,p)=>s+p.score,0),zero:[],notFound:[],
+      parts:{W:W.length,wTot,wWant:afInflow.w.n,H:H.length,hTot,low5:afInflow.low5,N0:N0.length,bTot,N2:N2.length,nTot,left:E-wTot-hTot-bTot-nTot,miss}};
+  }
+  const ord={W:0,H:1,N:2};
+  const list=ppl.sort((a,b)=>ord[a.role]-ord[b.role]||b.score-a.score||a.bare.localeCompare(b.bare,'ko'));
+  list.forEach(p=>{p.total=p.amt;p.by={[col.c]:p.amt};out.changes.set(col.letter+p.r,{old:p.vals[col.c],nw:p.amt});});
+  return {roleMode:true,infCol:0,infN:E,cols:[col],colTot:[E],total:E,elig:list,rest:[],S:N2.reduce((s,p)=>s+p.score,0),zero:[],notFound:[],
+    parts:{W:W.length,wTot,wWant:afInflow.w.n,H:H.length,hTot,low5:afInflow.low5,N0:N0.length,bTot,N2:N2.length,nTot,left:E-wTot-hTot-bTot-nTot}};
+}
 // 사업부마다: ① 대상 열 수량을 모두 합쳐 사람별 총 개수를 점수 비례로 ② 열별로는 남은 몫에 비례해 채운다
 function afAllocate(){
   if(!afSheet)return null;
@@ -23134,6 +23215,7 @@ function afAllocate(){
     const elig=cand.filter(p=>p.score>=AF_MIN_SCORE).sort((a,b)=>b.score-a.score||a.bare.localeCompare(b.bare,'ko'));
     // 나눌 수량 = 이번에 다시 쓰는 사람(대상 후보 + H그룹)에게 써놓은 값의 합 — 그대로 두는 사람 몫은 건드리지 않는다
     const touched=new Set(cand.map(p=>p.r).concat(zero.map(r=>r.r)));
+    if(pk==='eng'&&afInflow&&afInflow.eng>0&&afInflow.w){out.pools[pk]=afAllocRoles(pk,cols,all,ex,out);continue;}
     const infN=afInflow?afInflow[pk]:0;
     const infCol=infN>0?Math.max(0,cols.findIndex(c=>c.label.includes('오후'))):-1;   // 유입 DB는 구분 없이 「오후」 열(없으면 첫 대상 열)로
     const colTot=cols.map((c,ci)=>{const k=c.c+'|'+pk;return k in afTotOv?afTotOv[k]:ci===infCol?infN:all.filter(r=>touched.has(r.r)).reduce((s,r)=>s+r.vals[c.c],0);});
@@ -23191,6 +23273,20 @@ function afRenderResult(){
     const multi=P.cols.length>1;
     h+=`<div class="tg-h3" style="margin-top:6px">${AF_POOLS[pk].label} <span class="tg-src">(${AF_POOLS[pk].centers.join('·')})</span><label class="af-tot" style="margin-left:14px"><span class="tg-src">대상 그룹(${afSheet.grpLetter}열)</span><input class="pv-input tg-in" style="width:70px" value="${afEsc(afGroups()[pk])}" placeholder="전체" onchange="afSetGroups('${pk}',this.value)"></label></div>`;
     h+=`<div class="af-tots">${P.cols.map((c,i)=>{const k=c.c+'|'+pk;const ov=k in afTotOv;return `<label class="af-tot"><span>${c.letter} ${afEsc(c.label)}</span><input class="pv-input tg-in" type="number" min="0" style="width:80px;text-align:right${ov?';border-color:#4361ee':''}" value="${P.colTot[i]}" onchange="afSetTot('${k}',this.value)"> 건${!ov&&i===P.infCol?' <span class="tg-src">← 실제 유입 DB</span>':''}${ov?` <button class="pv-btn tg-x" title="현황표 합계로" onclick="afSetTot('${k}','')">↺</button>`:''}</label>`;}).join('')}</div>`;
+    if(P.roleMode){
+      const R=afRoles(),O=afOpts(),Q=P.parts,wi=afInflow.w,inp=(k,v,w)=>`<input class="pv-input tg-in" style="width:${w||60}px" value="${afEsc(v)}" onchange="afSetRole('${k}',this.value)">`;
+      h+=`<div class="af-tots"><label class="af-tot"><span>W그룹(I열)</span>${inp('w',R.w)}</label><label class="af-tot"><span>N그룹</span>${inp('n',R.n)}</label><label class="af-tot"><span>H그룹</span>${inp('h',R.h)}</label>
+        <label class="af-tot"><span>H 1인당</span><input class="pv-input tg-in" type="number" min="0" style="width:60px;text-align:right" value="${O.hPer}" onchange="afSetOpt('hPer',this.value)"> 개</label>
+        <label class="af-tot"><input type="checkbox" ${O.base?'checked':''} onchange="afSetOpt('base',this.checked)"><span>N 0점자 기본</span><input class="pv-input tg-in" type="number" min="0" style="width:50px;text-align:right" value="${O.baseN}" onchange="afSetOpt('baseN',this.value)"> 개씩</label></div>`;
+      h+=`<div class="af-sum">W <b>${Q.W}명 · ${Q.wTot}건</b> <span class="tg-src">(0~2계열 ${wi.se02} · 홈페이지 ${wi.hp} · 브랜드검색 ${wi.brand} · 타임보드 더위크 ${wi.tbwk}, 겹치면 1건)</span>
+        · H <b>${Q.H}명 · ${Q.hTot}건</b> <span class="tg-src">(5계열 ${Q.low5}건 중)</span>
+        · N <b>${Q.N0+Q.N2}명 · ${Q.bTot+Q.nTot}건</b> <span class="tg-src">(기본 ${Q.bTot} + 점수 ${Q.nTot}, 2점 이상 ${Q.N2}명 · ${P.S}점)</span></div>`;
+      if(!Q.W&&Q.wWant)h+=`<div class="af-warn">⚠ W그룹 인원이 없어 W 몫 ${Q.wWant}건을 N그룹 점수 분배로 돌렸어요.</div>`;
+      if(Q.hTot>Q.low5)h+=`<div class="af-warn">⚠ H그룹 몫(${Q.hTot}건)이 5계열 유입(${Q.low5}건)보다 많아요.</div>`;
+      if(Q.left>0)h+=`<div class="af-warn">⚠ 2점 이상인 N그룹이 없어 ${Q.left}건이 나눠지지 않아요.</div>`;
+      if(P.catMode)h+=`<div class="tg-help">현황표 항목 열(${P.cats.map(x=>x.letter+' '+afEsc(x.label)).join(', ')})에 항목별로 나눠 쓰고, 영어 대상자의 「${afEsc(P.cols[0].label)}」은 비워요. W = ML 0~2계열·홈페이지·브랜드검색·타임보드 더위크, H = ML 5계열, N 기본 = 하위 계열부터, N 점수 = 상위 항목부터 점수 비례.</div>`;
+      if(Q.miss)h+=`<div class="af-warn">⚠ 항목 수량이 모자라 ${Q.miss}건을 항목 열에 못 썼어요.</div>`;
+    }else
     h+=`<div class="af-sum">대상 <b>${P.elig.length}명</b> · 총 <b>${P.S}점</b> · 나눌 수량 <b>${P.total.toLocaleString()}건</b>${P.S&&P.total?` · 1점당 <b>${(P.total/P.S).toFixed(2)}건</b>`:''}</div>`;
     if(P.total&&!P.elig.length)h+=`<div class="af-warn">⚠ 2점 이상인 사람이 없어 ${P.total}건이 나눠지지 않아요.</div>`;
     const list=P.elig.concat(P.rest);
@@ -23198,8 +23294,9 @@ function afRenderResult(){
       h+=`<div class="tg-scroll"><table class="tg-tbl af-tbl"><tr><th>코디명</th><th>센터</th><th>그룹</th><th>어제 계약</th><th>오늘 오전<br>일계약</th><th>점수</th>${P.cols.map(c=>`<th>${c.letter} ${afEsc(c.label)}<br><span class="tg-src">써놓은 값 → 변경</span></th>`).join('')}${multi?'<th>합계</th>':''}</tr>`;
       h+=`<tr class="tg-sum"><td>합계</td><td></td><td></td><td class="n">${list.reduce((s,p)=>s+p.yc,0)}</td><td class="n">${list.reduce((s,p)=>s+p.td,0)}</td><td class="n">${P.S}</td>${P.cols.map((c,i)=>`<td class="n">${list.reduce((s,p)=>s+p.vals[c.c],0)} → ${P.colTot[i]}</td>`).join('')}${multi?`<td class="n">${P.total}</td>`:''}</tr>`;
       for(const p of list){
-        const off=p.score<AF_MIN_SCORE;
-        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.bare)}</b></td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b></td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
+        const off=P.roleMode?!p.amt:p.score<AF_MIN_SCORE;
+        const catTxt=P.catMode&&p.cat?P.cats.filter(x=>p.cat[x.key]).map(x=>`${x.label.replace('계열','')} ${p.cat[x.key]}`).join(' · '):'';
+        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.bare)}</b></td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}${p.role?` <span class="tg-src">${p.role}${p.how?'·'+p.how:''}</span>`:''}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b>${catTxt?`<div class="tg-src" style="white-space:nowrap">${catTxt}</div>`:''}</td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
       }
       h+='</table></div>';
     }
