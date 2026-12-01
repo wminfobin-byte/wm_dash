@@ -22757,7 +22757,7 @@ function afExcludes(){let s='';try{s=localStorage.getItem('af_exclude')||'';}cat
 //  0 그룹 = 무조건 0으로 쓰는 그룹(H). 대상도 0 그룹도 아닌 그룹(B·C·D 등)은 써놓은 값 그대로
 const AF_DEFAULT_GROUPS={eng:'A, W',tz:''}, AF_ZERO_GROUPS=new Set(['H']);
 // 영어 오후 분배 역할 (실제 유입 DB 파일이 있을 때): 현황표 I열 값 → W / N / H
-const AF_DEFAULT_ROLES={w:'A, W',n:'B',h:'C, H'}, AF_DEFAULT_OPTS={hPer:10,base:false,baseN:2};
+const AF_DEFAULT_ROLES={w:'A, W',n:'B',h:'C, H'}, AF_DEFAULT_OPTS={hPer:10,base:false,baseN:2,wCap:35,wCapMon:40};
 function afRoles(){let g={};try{g=JSON.parse(localStorage.getItem('af_roles')||'{}')||{};}catch(e){}return Object.assign({},AF_DEFAULT_ROLES,g);}
 function afOpts(){let g={};try{g=JSON.parse(localStorage.getItem('af_opts')||'{}')||{};}catch(e){}return Object.assign({},AF_DEFAULT_OPTS,g);}
 function afSetRole(k,v){const g=afRoles();g[k]=String(v||'').trim();try{localStorage.setItem('af_roles',JSON.stringify(g));}catch(e){}if(typeof wmSyncMarkDirty==='function')try{wmSyncMarkDirty();}catch(e){}afRenderResult();}
@@ -22931,8 +22931,8 @@ function afParseSheet(wb,fileName,buf){
     if(gc<0)gc=8-rg.s.c;
     const cols=[];
     (aoa[best]||[]).forEach((v,c)=>{const pools=typeof v==='string'&&afColPools(v);if(pools)cols.push({c,label:String(v).trim(),pools,letter:XLSX.utils.encode_col(c+rg.s.c)});});
-    const cats=[];
-    {const hr=aoa[best]||[],oc=hr.findIndex(v=>typeof v==='string'&&v.trim().startsWith('오후'));
+    const cats=[];const ocAll=(aoa[best]||[]).findIndex(v=>typeof v==='string'&&v.trim().startsWith('오후'));
+    {const hr=aoa[best]||[],oc=ocAll;
      if(oc>=0)for(let c=oc+1;c<hr.length;c++){
        const v=String(hr[c]==null?'':hr[c]).replace(/\s+/g,' ').trim();let key='';
        if(v==='홈페이지')key='hp';else if(v==='브랜드 검색')key='br';else{const m=v.match(/^ML (\d)계열$/);if(m)key='ml'+m[1];}
@@ -22946,7 +22946,8 @@ function afParseSheet(wb,fileName,buf){
       const att=(r||[]).some(v=>typeof v==='string'&&v.trim()==='출근');
       const grp=String((r||[])[gc]==null?'':r[gc]).trim();
       const cv={};cats.forEach(x=>{cv[x.key]=afNum(r[x.c]);});
-      rows.push({r:i+rg.s.r+1,raw:raw.trim(),bare:afBare(raw),center,pool,grp,vals,cv,att});
+      let am=0;if(ocAll>gc)for(let c=gc+1;c<ocAll;c++){const v=r[c];if(typeof v==='number')am+=v;}   // 오전까지 받은 DB (2시 분배 전)
+      rows.push({r:i+rg.s.r+1,raw:raw.trim(),bare:afBare(raw),center,pool,grp,vals,cv,am,att});
     });
     // 시트 XML 경로 (내려받을 때 그 칸만 고쳐 쓴다)
     return {fileName,buf,sheetName:sn,headRow:best+rg.s.r+1,grpLetter:XLSX.utils.encode_col(gc+rg.s.c),cols,cats,rows};
@@ -23154,7 +23155,11 @@ function afAllocRoles(pk,cols,all,ex,out){
   const W=ppl.filter(p=>p.role==='W'),H=ppl.filter(p=>p.role==='H'),N=ppl.filter(p=>p.role==='N');
   const k=col.c+'|'+pk,E=k in afTotOv?afTotOv[k]:afInflow.eng;
   const put=(arr,tot,w,how)=>{const a=afLRM(tot,arr,w);arr.forEach((p,i)=>{p.amt=a[i];p.how=how;});return a.reduce((x,y)=>x+y,0);};
-  const wTot=W.length?put(W,Math.min(afInflow.w.n,E),'one','W 균등'):0;
+  // W그룹은 하루 총 wCap개(오전 포함)까지만 — 넘는 몫은 N그룹으로
+  const isMon=new Date(afBase()+'T00:00:00').getDay()===1,wCap=isMon?O.wCapMon:O.wCap;   // 월요일은 40개까지
+  W.forEach(p=>{p.cap=Math.max(0,wCap-(p.am||0));p.amt=0;p.how='W 균등';});
+  {let left=Math.min(afInflow.w.n,E);for(let go=true;left>0&&go;){go=false;for(const p of W.slice().sort((a,b)=>a.amt-b.amt||b.score-a.score)){if(left<=0)break;if(p.amt<p.cap){p.amt++;left--;go=true;}}}}
+  const wTot=W.reduce((x,p)=>x+p.amt,0);
   const hTot=put(H,Math.min(O.hPer*H.length,E-wTot),'one','5계열');
   let rest=E-wTot-hTot;
   const N0=N.filter(p=>p.score<AF_MIN_SCORE),N2=N.filter(p=>p.score>=AF_MIN_SCORE);
@@ -23190,13 +23195,13 @@ function afAllocRoles(pk,cols,all,ex,out){
     const list=ppl.sort((a,b)=>ord[a.role]-ord[b.role]||b.score-a.score||a.bare.localeCompare(b.bare,'ko'));
     list.forEach(p=>{p.total=p.amt;p.by={[col.c]:p.amt};});
     return {roleMode:true,catMode:true,cats,infCol:0,infN:E,cols:[col],colTot:[E],total:E,elig:list,rest:[],S:N2.reduce((s,p)=>s+p.score,0),zero:[],notFound:[],
-      parts:{W:W.length,wTot,wWant:afInflow.w.n,H:H.length,hTot,low5:afInflow.low5,N0:N0.length,bTot,N2:N2.length,nTot,left:E-wTot-hTot-bTot-nTot,miss}};
+      parts:{W:W.length,wTot,wWant:afInflow.w.n,wCap,isMon,H:H.length,hTot,low5:afInflow.low5,N0:N0.length,bTot,N2:N2.length,nTot,left:E-wTot-hTot-bTot-nTot,miss}};
   }
   const ord={W:0,H:1,N:2};
   const list=ppl.sort((a,b)=>ord[a.role]-ord[b.role]||b.score-a.score||a.bare.localeCompare(b.bare,'ko'));
   list.forEach(p=>{p.total=p.amt;p.by={[col.c]:p.amt};out.changes.set(col.letter+p.r,{old:p.vals[col.c],nw:p.amt});});
   return {roleMode:true,infCol:0,infN:E,cols:[col],colTot:[E],total:E,elig:list,rest:[],S:N2.reduce((s,p)=>s+p.score,0),zero:[],notFound:[],
-    parts:{W:W.length,wTot,wWant:afInflow.w.n,H:H.length,hTot,low5:afInflow.low5,N0:N0.length,bTot,N2:N2.length,nTot,left:E-wTot-hTot-bTot-nTot}};
+    parts:{W:W.length,wTot,wWant:afInflow.w.n,wCap,isMon,H:H.length,hTot,low5:afInflow.low5,N0:N0.length,bTot,N2:N2.length,nTot,left:E-wTot-hTot-bTot-nTot}};
 }
 // 사업부마다: ① 대상 열 수량을 모두 합쳐 사람별 총 개수를 점수 비례로 ② 열별로는 남은 몫에 비례해 채운다
 function afAllocate(){
@@ -23276,11 +23281,13 @@ function afRenderResult(){
     if(P.roleMode){
       const R=afRoles(),O=afOpts(),Q=P.parts,wi=afInflow.w,inp=(k,v,w)=>`<input class="pv-input tg-in" style="width:${w||60}px" value="${afEsc(v)}" onchange="afSetRole('${k}',this.value)">`;
       h+=`<div class="af-tots"><label class="af-tot"><span>W그룹(I열)</span>${inp('w',R.w)}</label><label class="af-tot"><span>N그룹</span>${inp('n',R.n)}</label><label class="af-tot"><span>H그룹</span>${inp('h',R.h)}</label>
+        <label class="af-tot"><span>W 하루 최대</span><input class="pv-input tg-in" type="number" min="0" style="width:55px;text-align:right" value="${O.wCap}" onchange="afSetOpt('wCap',this.value)"> 개 <span class="tg-src">월요일</span><input class="pv-input tg-in" type="number" min="0" style="width:55px;text-align:right" value="${O.wCapMon}" onchange="afSetOpt('wCapMon',this.value)"> 개</label>
         <label class="af-tot"><span>H 1인당</span><input class="pv-input tg-in" type="number" min="0" style="width:60px;text-align:right" value="${O.hPer}" onchange="afSetOpt('hPer',this.value)"> 개</label>
         <label class="af-tot"><input type="checkbox" ${O.base?'checked':''} onchange="afSetOpt('base',this.checked)"><span>N 0점자 기본</span><input class="pv-input tg-in" type="number" min="0" style="width:50px;text-align:right" value="${O.baseN}" onchange="afSetOpt('baseN',this.value)"> 개씩</label></div>`;
       h+=`<div class="af-sum">W <b>${Q.W}명 · ${Q.wTot}건</b> <span class="tg-src">(0~2계열 ${wi.se02} · 홈페이지 ${wi.hp} · 브랜드검색 ${wi.brand} · 타임보드 더위크 ${wi.tbwk}, 겹치면 1건)</span>
         · H <b>${Q.H}명 · ${Q.hTot}건</b> <span class="tg-src">(5계열 ${Q.low5}건 중)</span>
         · N <b>${Q.N0+Q.N2}명 · ${Q.bTot+Q.nTot}건</b> <span class="tg-src">(기본 ${Q.bTot} + 점수 ${Q.nTot}, 2점 이상 ${Q.N2}명 · ${P.S}점)</span></div>`;
+      if(Q.W&&Q.wTot<Q.wWant)h+=`<div class="tg-help">W그룹은 오전 포함 하루 ${Q.wCap}개${Q.isMon?'(월요일)':''}까지라 W 몫 ${Q.wWant}건 중 ${Q.wWant-Q.wTot}건을 N그룹으로 돌렸어요.</div>`;
       if(!Q.W&&Q.wWant)h+=`<div class="af-warn">⚠ W그룹 인원이 없어 W 몫 ${Q.wWant}건을 N그룹 점수 분배로 돌렸어요.</div>`;
       if(Q.hTot>Q.low5)h+=`<div class="af-warn">⚠ H그룹 몫(${Q.hTot}건)이 5계열 유입(${Q.low5}건)보다 많아요.</div>`;
       if(Q.left>0)h+=`<div class="af-warn">⚠ 2점 이상인 N그룹이 없어 ${Q.left}건이 나눠지지 않아요.</div>`;
@@ -23296,7 +23303,7 @@ function afRenderResult(){
       for(const p of list){
         const off=P.roleMode?!p.amt:p.score<AF_MIN_SCORE;
         const catTxt=P.catMode&&p.cat?P.cats.filter(x=>p.cat[x.key]).map(x=>`${x.label.replace('계열','')} ${p.cat[x.key]}`).join(' · '):'';
-        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.bare)}</b></td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}${p.role?` <span class="tg-src">${p.role}${p.how?'·'+p.how:''}</span>`:''}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b>${catTxt?`<div class="tg-src" style="white-space:nowrap">${catTxt}</div>`:''}</td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
+        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.bare)}</b></td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}${p.role==='W'?` <span class="tg-src">오전 ${p.am}</span>`:''}${p.role?` <span class="tg-src">${p.role}${p.how?'·'+p.how:''}</span>`:''}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b>${catTxt?`<div class="tg-src" style="white-space:nowrap">${catTxt}</div>`:''}</td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
       }
       h+='</table></div>';
     }
