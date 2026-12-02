@@ -702,6 +702,7 @@ tr.row-h td{background:var(--gh-light)}
 #page-afternoon .container{max-width:1200px;padding:24px 36px;background:var(--pv-soft)}
 @media (max-width:760px){#page-afternoon .container{padding:16px}}
 #page-afternoon.af-drag::after{content:'여기에 놓으세요 — 신청자관리(일마감) 또는 분배 현황표';position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(67,97,238,.10);border:3px dashed #4361ee;color:#1e3a8a;font-size:20px;font-weight:800;z-index:9000;pointer-events:none}
+#afRoomCard.af-room-drag{outline:3px dashed #2563eb;outline-offset:-6px;background:#eff6ff}
 .af-srcs{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-top:14px}
 .af-tots{display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 8px}
 .af-tot{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:#334155}
@@ -2741,8 +2742,8 @@ tr.vc-left:hover{opacity:.75}
       <div class="pv-head"><div class="tg-h2">코디별 수량</div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="pv-btn" id="afCopyBtn" onclick="afCopy()">복사</button><button class="pv-btn" id="afExcelBtn" onclick="afDownloadExcel()">코디명·DB개수 엑셀</button><button class="pv-btn pv-dark" id="afSheetBtn" onclick="afDownloadSheet()">현황표 수정본 다운로드</button></div></div>
       <div id="afResult" style="margin-top:8px"></div>
     </div>
-    <div class="pv-card">
-      <div class="pv-head"><div class="tg-h2">CMS 분배방 만들기</div>
+    <div class="pv-card" id="afRoomCard" ondragover="event.preventDefault();event.stopPropagation();this.classList.add('af-room-drag');document.getElementById('page-afternoon').classList.remove('af-drag')" ondragleave="this.classList.remove('af-room-drag')" ondrop="afRoomDrop(event)">
+      <div class="pv-head"><div class="tg-h2">CMS 분배방 만들기 <span class="tg-src" style="font-weight:400">— 이 칸에 끌어놓아도 돼요</span></div>
         <label class="pv-btn pv-dark" style="cursor:pointer">실제 분배 현황표 올리기<input type="file" accept=".xlsx" hidden onchange="afRoomFile(this.files[0]);this.value=''"></label></div>
       <div class="tg-help">현황표의 <b>열 하나 = 방 하나</b>(96행 노란 칸 = 방 수량). 체크한 방을 이 PC의 자동화(cms_auto)가 CMS 15-2에서 만들어요 — 쓰는 등급 DB수 100 + 사람별 렌탈 비율 = 개수로 넣고, <b>다시계산한 분배 DB가 현황표 수량과 같고 사람별 개수도 모두 맞을 때만</b> 저장합니다. 같은 날짜·같은 제목 방이 있으면 건너뜁니다. DB 종류(분배지정DB)는 직접 넣으세요.</div>
       <div id="afRooms" style="margin-top:8px"></div>
@@ -23190,6 +23191,8 @@ function afApplyCrd(crd){
 function afClearCrd(){afCrdT=null;afCrdY=null;afSaveState();afRefreshYest();}
 // ── CMS 분배방 만들기 (2026-12-02) ── 현황표 열 = 방. 요청 파일을 공용폴더에 쓰면 cms_auto/rooms.mjs(PM2 cms-rooms)가 만든다
 let afRoomPlan=null, afRoomPoll=0;
+// 이 카드에 끌어놓은 파일 = 실제 분배 현황표 (페이지 전체 끌어놓기와 섞이지 않게 여기서 멈춘다)
+function afRoomDrop(e){e.preventDefault();e.stopPropagation();const c=afEl('afRoomCard');if(c)c.classList.remove('af-room-drag');const pg=afEl('page-afternoon');if(pg)pg.classList.remove('af-drag');const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];if(f)afRoomFile(f);}
 const AF_BRIDGE='데일리 성과 메일 발송 자료';
 async function afRoomFile(f){
   if(!f)return;
@@ -23254,6 +23257,35 @@ async function afBridgeDir(){
   if(!spDirHandle)throw new Error('공용폴더가 연결돼 있지 않아요 (계열별성과 탭에서 연결)');
   if(await spDirHandle.queryPermission({mode:'readwrite'})!=='granted'&&await spDirHandle.requestPermission({mode:'readwrite'})!=='granted')throw new Error('공용폴더 쓰기 허용이 필요해요');
   return spDirHandle.getDirectoryHandle(AF_BRIDGE,{create:true});
+}
+let afTzPoll=0;
+async function afTzRequest(mode){   // 0 확인만, 2 저장 + 순차 분배 실행
+  const a=afAllocate();const TP=a&&a.pools.tz;if(!TP)return;
+  const people=TP.elig.filter(p=>p.total>0).map(p=>({name:p.raw||p.bare,n:p.total}));
+  if(!people.length)return;
+  if(mode===2&&!confirm(`CMS 15-14 톡이즈: ${people.length}명에게 오후 ${people.reduce((x,p)=>x+p.n,0)}건을 더해 코디 관리를 저장하고(나머지 0), 순차 분배를 실행합니다.
+실제로 DB가 나갑니다. 진행할까요?`))return;
+  try{
+    const dir=await afBridgeDir();
+    const req={date:afTodayISO(),save:mode>0,run:mode===2,by:(typeof authUser!=='undefined'&&authUser&&authUser.id)||'',at:Date.now(),people};
+    const w=await (await dir.getFileHandle('cms_tz_request.json',{create:true})).createWritable();await w.write(JSON.stringify(req));await w.close();
+    afToast(mode?'15-14 실행 요청을 보냈어요':'15-14 확인 요청을 보냈어요');
+    const el=afEl('afTzStatus');if(el)el.innerHTML='<span class="tg-src">⏳ 요청 보냄 — 10초 안에 시작해요</span>';
+    clearInterval(afTzPoll);let n=0;
+    afTzPoll=setInterval(async()=>{
+      if(++n>150){clearInterval(afTzPoll);return;}
+      try{
+        const st=JSON.parse(await (await (await (await afBridgeDir()).getFileHandle('cms_tz_status.json')).getFile()).text());
+        if(st.reqAt!==req.at)return;
+        const el=afEl('afTzStatus');if(!el)return;
+        if(st.state==='running'){el.innerHTML='<span class="tg-src">⏳ CMS 작업 중…</span>';return;}
+        clearInterval(afTzPoll);
+        const recv=(st.recv||[]).map(r=>`${afEsc(r.name)} ${r.before??'-'}→<b>${r.to}</b>`).join(' · ');
+        el.innerHTML=(st.error?`<div class="af-warn">⚠ ${afEsc(st.error)}</div>`:'')+
+          `<div class="af-sum">${st.ran?'<b style="color:#16a34a">순차 분배 실행 완료</b>':st.saved?'<b>코디 관리 저장됨</b>':'확인 결과'} · 받는 사람 ${(st.recv||[]).length}명 · 0으로 바뀌는 사람 ${st.zeroed??'-'}명${st.cnt!=null?` · 분배수량 전체조회 ${st.cnt}`:''}</div><div class="tg-help">${recv}</div>`;
+      }catch(e){}
+    },4000);
+  }catch(e){alert('요청 실패: '+e.message);}
 }
 async function afRoomRequest(save){
   const P=afRoomPlan;if(!P)return;
@@ -23545,6 +23577,11 @@ function afRenderResult(){
     }
     if(P.zero.length)h+=`<div class="tg-help">H그룹 → 0: ${P.zero.map(r=>afEsc(r.bare)+' ('+P.cols.map(c=>r.vals[c.c]).join('/')+' → 0)').join(', ')}</div>`;
   }
+  if(a.pools.tz){const TP=a.pools.tz,rec=TP.elig.filter(p=>p.total>0);
+    h+=`<div class="pv-card" style="margin-top:12px;background:#f8fafc"><div class="tg-h3">톡이즈 → CMS 15-14 DB분배 자동화 (그룹 2026-08-19~ 톡이즈)</div>
+      <div class="tg-help">코디 관리에서 <b>받는 사람 ${rec.length}명 = 지금 「당일 최대 DB 분배 수량」 + 오후 개수</b>, 나머지는 전부 0으로 저장 → 분배수량 전체조회 → 순차 분배 실행. 이 PC의 cms_auto가 합니다(10초 안에 시작). <b>순차 분배 실행은 실제로 DB를 나눠 줍니다.</b></div>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><button class="pv-btn" ${rec.length?'':'disabled'} onclick="afTzRequest(0)">확인만 (저장 안 함)</button><button class="pv-btn pv-dark" ${rec.length?'':'disabled'} onclick="afTzRequest(2)">코디 관리 저장 + 순차 분배 실행</button></div>
+      <div id="afTzStatus" style="margin-top:8px"></div></div>`;}
   const untouched=afSheet.rows.filter(r=>!r.pool).length;
   h+=`<div class="tg-help" style="margin-top:12px">다른 센터(강동·당산 등) ${untouched}명, 대상 그룹이 아닌 사람, 제외 명단, 대상이 아닌 열은 현황표에 써놓은 값 그대로 둡니다.</div>`;
   el.innerHTML=h;
