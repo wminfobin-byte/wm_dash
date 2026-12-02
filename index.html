@@ -2742,6 +2742,12 @@ tr.vc-left:hover{opacity:.75}
       <div id="afResult" style="margin-top:8px"></div>
     </div>
     <div class="pv-card">
+      <div class="pv-head"><div class="tg-h2">CMS 분배방 만들기</div>
+        <label class="pv-btn pv-dark" style="cursor:pointer">실제 분배 현황표 올리기<input type="file" accept=".xlsx" hidden onchange="afRoomFile(this.files[0]);this.value=''"></label></div>
+      <div class="tg-help">현황표의 <b>열 하나 = 방 하나</b>(96행 노란 칸 = 방 수량). 체크한 방을 이 PC의 자동화(cms_auto)가 CMS 15-2에서 만들어요 — 쓰는 등급 DB수 100 + 사람별 렌탈 비율 = 개수로 넣고, <b>다시계산한 분배 DB가 현황표 수량과 같고 사람별 개수도 모두 맞을 때만</b> 저장합니다. 같은 날짜·같은 제목 방이 있으면 건너뜁니다. DB 종류(분배지정DB)는 직접 넣으세요.</div>
+      <div id="afRooms" style="margin-top:8px"></div>
+    </div>
+    <div class="pv-card">
       <details><summary style="cursor:pointer;font-size:13px;font-weight:700;color:#334155">제외 명단 (<span id="afExCnt"></span>명) — 대상 그룹이지만 오후 분배를 받지 않는 사람 </summary>
         <div class="tg-help" style="margin-top:8px">이름을 띄어쓰기로 구분해 입력하세요(센터 표기 없이). 제외된 사람의 칸은 현황표에 써놓은 값 그대로 둡니다.</div>
         <textarea id="afExText" class="pv-input" style="width:100%;height:70px;padding:8px 10px;box-sizing:border-box" onchange="afSaveExcludes(this.value)"></textarea>
@@ -23182,6 +23188,100 @@ function afApplyCrd(crd){
   return `톡이즈 신용정보 보류: ${out.join(' · ')}`;
 }
 function afClearCrd(){afCrdT=null;afCrdY=null;afSaveState();afRefreshYest();}
+// ── CMS 분배방 만들기 (2026-12-02) ── 현황표 열 = 방. 요청 파일을 공용폴더에 쓰면 cms_auto/rooms.mjs(PM2 cms-rooms)가 만든다
+let afRoomPlan=null, afRoomPoll=0;
+const AF_BRIDGE='데일리 성과 메일 발송 자료';
+async function afRoomFile(f){
+  if(!f)return;
+  try{
+    let buf=await f.arrayBuffer();buf=await wmXlUnlock(buf,f.name);
+    const wb=XLSX.read(buf,{type:'array'});
+    const ws=wb.Sheets['기준표']||wb.Sheets[wb.SheetNames[0]];
+    const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:null,raw:true});
+    const isName=v=>typeof v==='string'&&/^\s*\(R_/.test(v);
+    const cnt={};aoa.forEach(r=>(r||[]).forEach((v,j)=>{if(isName(v))cnt[j]=(cnt[j]||0)+1;}));
+    const nc=+Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a])[0];
+    if(isNaN(nc))throw new Error('코디 이름 (R_…) 열을 못 찾았어요');
+    const people=aoa.filter(r=>r&&isName(r[nc]));
+    let hr=-1,best=0;
+    aoa.forEach((r,i)=>{if(!r||r.some(isName))return;const n=r.filter(v=>typeof v==='string'&&/계열|홈페이지|홈피|브검|타임보드|hp_in|japer|esper|frper|중국어/i.test(v)).length;if(n>best){best=n;hr=i;}});
+    if(hr<0)throw new Error('방 이름 머리글 행을 못 찾았어요');
+    const sums={};for(const r of people)r.forEach((v,j)=>{if(typeof v==='number')sums[j]=(sums[j]||0)+v;});
+    let tr=-1,tb=-1;
+    for(let i=Math.max(0,hr-5);i<hr;i++){const r=aoa[i]||[];let m=0;for(const j in sums)if(sums[j]&&r[j]===sums[j])m++;if(m>tb){tb=m;tr=i;}}
+    const head=aoa[hr],tot=aoa[tr]||[];
+    const i12=head.findIndex(v=>typeof v==='string'&&/12시/.test(v));   // 12시 방 다음부터 = 오후 방(기본 체크)
+    const date=afTodayISO(),md=`${+date.slice(5,7)}/${+date.slice(8,10)}`;
+    const rooms=[];
+    head.forEach((lab,j)=>{
+      if(j<=nc||typeof lab!=='string'||!lab.trim())return;
+      const total=typeof tot[j]==='number'?tot[j]:0;if(!total)return;
+      const ps=people.map(r=>({name:String(r[nc]).trim(),n:typeof r[j]==='number'?r[j]:0})).filter(p=>p.n>0);
+      const label=lab.replace(/\s+/g,' ').trim();
+      rooms.push({col:XLSX.utils.encode_col(j),label,title:`${md} 오후 일반 ${label}`,total,people:ps,sum:ps.reduce((a,p)=>a+p.n,0),
+        on:i12>=0&&j>i12&&label!=='오후 일반'&&ps.reduce((a,p)=>a+p.n,0)===total});
+    });
+    afRoomPlan={fileName:f.name,date,hr:hr+1,tr:tr+1,rooms};
+    afRenderRooms();
+  }catch(e){afRoomPlan=null;const el=afEl('afRooms');if(el)el.innerHTML=`<div class="af-warn">⚠ ${afEsc(e.message)}</div>`;}
+}
+function afRoomSet(i,k,v){const r=afRoomPlan&&afRoomPlan.rooms[i];if(!r)return;r[k]=k==='on'?!!v:String(v);afRenderRooms();}
+function afRoomAll(v){if(!afRoomPlan)return;afRoomPlan.rooms.forEach(r=>r.on=!!v&&r.sum===r.total);afRenderRooms();}
+function afRenderRooms(st){
+  const el=afEl('afRooms');if(!el||!afRoomPlan)return;
+  const P=afRoomPlan,on=P.rooms.filter(r=>r.on);
+  const res={};(st&&st.results||[]).forEach(r=>res[r.title]=r);
+  let h=`<div class="af-sum">${afEsc(P.fileName)} · 머리글 ${P.hr}행 · 수량 ${P.tr}행 · 방 ${P.rooms.length}개 중 <b>${on.length}개</b> 선택 (합계 ${on.reduce((a,r)=>a+r.total,0).toLocaleString()}건) · 날짜 ${afFmtD(P.date)}
+    <button class="pv-btn tg-mini" onclick="afRoomAll(1)">전체 선택</button> <button class="pv-btn tg-mini" onclick="afRoomAll(0)">전체 해제</button></div>`;
+  h+=`<div class="tg-scroll"><table class="tg-tbl af-tbl"><tr><th></th><th>열</th><th>제목 (CMS 방 이름)</th><th>현황표 수량</th><th>사람 수</th><th>사람별 합계</th><th>결과</th></tr>`;
+  P.rooms.forEach((r,i)=>{
+    const x=res[r.title],bad=r.sum!==r.total;
+    const out=!x?'':x.saved?'<b style="color:#16a34a">저장됨</b>':x.skip?`<span class="tg-src">${afEsc(x.skip)}</span>`:x.ok?`<span style="color:#2563eb">확인 OK (CMS ${x.calc})</span>`:`<b style="color:#dc2626">문제</b> <span class="tg-src">${afEsc([x.error,x.calc!=null?'CMS '+x.calc:'',x.missing&&x.missing.length?'이름 없음 '+x.missing.join(', '):'',x.wrongN?'개인 수량 다름 '+x.wrongN+'명':''].filter(Boolean).join(' · '))}</span>`;
+    h+=`<tr class="${r.on?'':'tg-off'}"><td><input type="checkbox" ${r.on?'checked':''} ${bad?'disabled':''} onchange="afRoomSet(${i},'on',this.checked)"></td><td>${r.col}</td>
+      <td><input class="pv-input" style="width:260px" value="${afEsc(r.title)}" onchange="afRoomSet(${i},'title',this.value)"></td><td class="n">${r.total}</td><td class="n">${r.people.length}</td>
+      <td class="n">${bad?`<b style="color:#dc2626">${r.sum} ≠ ${r.total}</b>`:r.sum}</td><td>${out}</td></tr>`;
+  });
+  h+='</table></div>';
+  const busy=st&&st.state==='running';
+  h+=`<div style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+    <button class="pv-btn" ${on.length&&!busy?'':'disabled'} onclick="afRoomRequest(false)">확인만 (저장 안 함)</button>
+    <button class="pv-btn pv-dark" ${on.length&&!busy?'':'disabled'} onclick="afRoomRequest(true)">CMS에 방 ${on.length}개 만들기</button>
+    <span class="tg-src">${st?(st.state==='running'?`⏳ 진행 중 ${(st.results||[]).length}/${on.length}`:st.state==='done'?`끝 — 저장 ${(st.results||[]).filter(r=>r.saved).length} · 확인 ${(st.results||[]).filter(r=>r.ok&&!r.saved).length} · 문제 ${(st.results||[]).filter(r=>!r.ok&&!r.skip).length} · 건너뜀 ${(st.results||[]).filter(r=>r.skip).length}`:st.state==='error'?'실패: '+afEsc(st.error||''):''):''}</span></div>`;
+  el.innerHTML=h;
+}
+async function afBridgeDir(){
+  spDirHandle=spDirHandle||await spIdbGetHandle();
+  if(!spDirHandle)throw new Error('공용폴더가 연결돼 있지 않아요 (계열별성과 탭에서 연결)');
+  if(await spDirHandle.queryPermission({mode:'readwrite'})!=='granted'&&await spDirHandle.requestPermission({mode:'readwrite'})!=='granted')throw new Error('공용폴더 쓰기 허용이 필요해요');
+  return spDirHandle.getDirectoryHandle(AF_BRIDGE,{create:true});
+}
+async function afRoomRequest(save){
+  const P=afRoomPlan;if(!P)return;
+  const rooms=P.rooms.filter(r=>r.on).map(r=>({title:r.title.trim(),total:r.total,people:r.people}));
+  if(!rooms.length)return;
+  if(save&&!confirm(`CMS에 ${afFmtD(P.date)} 분배방 ${rooms.length}개를 만들어요 (합계 ${rooms.reduce((a,r)=>a+r.total,0)}건).\n수량이 맞는 방만 저장됩니다. 진행할까요?`))return;
+  try{
+    const dir=await afBridgeDir();
+    const req={date:P.date,save:!!save,by:(typeof authUser!=='undefined'&&authUser&&authUser.id)||'',at:Date.now(),rooms};
+    const w=await (await dir.getFileHandle('cms_rooms_request.json',{create:true})).createWritable();
+    await w.write(JSON.stringify(req));await w.close();
+    afToast(save?'방 만들기 요청을 보냈어요 — 10초 안에 시작해요':'확인 요청을 보냈어요');
+    afRoomWatch(req.at);
+  }catch(e){alert('요청 실패: '+e.message);}
+}
+function afRoomWatch(at){
+  clearInterval(afRoomPoll);let n=0;
+  afRoomPoll=setInterval(async()=>{
+    if(++n>180){clearInterval(afRoomPoll);return;}
+    try{
+      const dir=await afBridgeDir();
+      const st=JSON.parse(await (await (await dir.getFileHandle('cms_rooms_status.json')).getFile()).text());
+      if(st.reqAt!==at)return;
+      afRenderRooms(st);
+      if(st.state!=='running')clearInterval(afRoomPoll);
+    }catch(e){}
+  },4000);
+}
 async function afIngest(files){
   const msgs=[];
   for(const f of files){
