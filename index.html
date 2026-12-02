@@ -702,7 +702,7 @@ tr.row-h td{background:var(--gh-light)}
 #page-afternoon .container{max-width:1200px;padding:24px 36px;background:var(--pv-soft)}
 @media (max-width:760px){#page-afternoon .container{padding:16px}}
 #page-afternoon.af-drag::after{content:'여기에 놓으세요 — 신청자관리(일마감) 또는 분배 현황표';position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(67,97,238,.10);border:3px dashed #4361ee;color:#1e3a8a;font-size:20px;font-weight:800;z-index:9000;pointer-events:none}
-.af-srcs{display:grid;grid-template-columns:1fr 1fr 1.3fr 1fr;gap:12px;margin-top:14px}
+.af-srcs{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-top:14px}
 .af-tots{display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 8px}
 .af-tot{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:#334155}
 @media (max-width:760px){.af-srcs{grid-template-columns:1fr}}
@@ -22772,10 +22772,10 @@ function afSaveExcludes(txt){
   afRender();
 }
 function afLoadState(){
-  try{const s=JSON.parse(localStorage.getItem('af_state')||'null');if(s){afToday=s.today||null;afInflow=s.inflow||null;afCrdT=s.crdT||null;if(s.yest&&!s.yestAuto){afYest=s.yest;afYestAuto=false;}}}catch(e){}
+  try{const s=JSON.parse(localStorage.getItem('af_state')||'null');if(s){afToday=s.today||null;afInflow=s.inflow||null;afCrdT=s.crdT||null;afCrdY=s.crdY||null;{const T=afTodayISO();if(afToday&&afToday.date<T)afToday=null;if(afCrdT&&afCrdT.date<T)afCrdT=null;}if(s.yest&&!s.yestAuto){afYest=s.yest;afYestAuto=false;}}}catch(e){}
 }
 function afSaveState(){
-  try{localStorage.setItem('af_state',JSON.stringify({today:afToday,inflow:afInflow,crdT:afCrdT,yest:afYestAuto?null:afYest,yestAuto:afYestAuto}));}catch(e){}
+  try{localStorage.setItem('af_state',JSON.stringify({today:afToday,inflow:afInflow,crdT:afCrdT,crdY:afCrdY&&afCrdY.src==='올림'?afCrdY:null,yest:afYestAuto?null:afYest,yestAuto:afYestAuto}));}catch(e){}
 }
 
 // ── 암호 걸린 엑셀(xlsx) 풀기 — 브라우저 안에서만 (ECMA-376 Agile 암호화 = 엑셀 2010 이후 '암호 설정') ──
@@ -22997,16 +22997,18 @@ function afParseCrd(wb,fileName){
   if(hi<0)return null;
   const h=aoa[hi].map(c=>String(c).trim()),col=(n,d)=>{const i=h.indexOf(n);return i>=0?i:d;};
   const ci={k:col('고객키',6),ob:7,d:8,st:col('고객상태',29)};
-  const dayCnt={},rows={};let n=0;
+  const dayCnt={},rows={},byDate={};let n=0;
   for(let i=hi+1;i<aoa.length;i++){
     const r=aoa[i];if(!r)continue;
     const d=spNormDay(r[ci.d]);if(d)dayCnt[d]=(dayCnt[d]||0)+1;
     if(String(r[ci.st]||'').replace(/\s/g,'')!=='신용정보보류')continue;
     const name=afBare(String(r[ci.ob]||'').replace(/\(종료\)/g,''));if(!name)continue;
-    (rows[name]=rows[name]||[]).push(String(r[ci.k]||'').trim());n++;
+    const k=String(r[ci.k]||'').trim();
+    (rows[name]=rows[name]||[]).push(k);n++;
+    const b=byDate[d||'']||(byDate[d||'']={});(b[name]=b[name]||[]).push(k);
   }
   const date=Object.keys(dayCnt).sort((a,b)=>dayCnt[b]-dayCnt[a])[0]||'';
-  return {date,fileName,rows,n,kind:'crd'};
+  return {date,fileName,rows,n,byDate,kind:'crd'};
 }
 async function afSubDir(test){
   if(!window.showDirectoryPicker)return null;
@@ -23138,13 +23140,13 @@ async function afRefreshYest(request){
   afBusy=true;afRender();
   try{
     afYest=await afFindYest(afBase());
-    afCrdY=afYest?await afFindCrd(afYest.date):null;
+    if(!afCrdY||afCrdY.src!=='올림'||!afYest||afCrdY.date!==afYest.date)afCrdY=afYest?await afFindCrd(afYest.date):null;   // 직접 올린 파일이 우선
     afHol=afYest?await afFindHoliday(afYest.date,afBase()):null;
-    if(!afCrdT||afCrdT.date!==afBase()){const t=await afFindCrd(afBase());if(t)afCrdT=t;}
+    if(!afCrdT||(afCrdT.src!=='올림'&&afCrdT.date!==afBase())){const t=await afFindCrd(afBase());if(t)afCrdT=t;}
   }finally{afBusy=false;}
   afRender();
 }
-function afBase(){return (afToday&&afToday.date)||afTodayISO();}
+function afBase(){return afTodayISO();}   // 기준일 = 실제 오늘. 지난 날짜 파일이 남아 있어도 밀리지 않게
 function afBind(){
   afBound=true;
   const pg=afEl('page-afternoon');
@@ -23154,6 +23156,17 @@ function afBind(){
   pg.addEventListener('dragover',e=>{e.preventDefault();});
   pg.addEventListener('drop',async e=>{e.preventDefault();depth=0;pg.classList.remove('af-drag');if(e.dataTransfer.files.length)await afIngest([...e.dataTransfer.files]);});
 }
+// 톡이즈 신용정보 보류(1-2) 파일 — 분배일이 어제면 어제 칸, 오늘(기준일)이면 오늘 칸. 한 파일에 둘 다 있으면 나눠 넣는다
+function afApplyCrd(crd){
+  const pick=(d)=>{const rows=crd.byDate&&crd.byDate[d];if(!rows)return null;let n=0;for(const k in rows)n+=rows[k].length;return {date:d,fileName:crd.fileName,rows,n,src:'올림',kind:'crd'};};
+  const base=afBase(),yd=afYest&&afYest.date;
+  const t=pick(base),y=yd?pick(yd):null,out=[];
+  if(t){afCrdT=t;out.push(`오늘 ${t.n}건`);}
+  if(y){afCrdY=y;out.push(`어제 ${y.n}건`);}
+  if(!t&&!y){crd.src='올림';afCrdT=crd;out.push(`${crd.n}건(분배일 ${afFmtD(crd.date)} → 오늘로)`);}
+  return `톡이즈 신용정보 보류: ${out.join(' · ')}`;
+}
+function afClearCrd(){afCrdT=null;afCrdY=null;afSaveState();afRefreshYest();}
 async function afIngest(files){
   const msgs=[];
   for(const f of files){
@@ -23164,7 +23177,7 @@ async function afIngest(files){
     if(p){
       if(!p.date){msgs.push(`${f.name}: 날짜를 못 찾았어요`);continue;}
       p.src='끌어놓음';
-      if(!afToday||p.date>=afToday.date||p.date>=afTodayISO()){
+      if(p.date>=afTodayISO()){
         afToday=p;
         if(!afYestAuto&&afYest&&afYest.date>=p.date){afYestAuto=true;afYest=null;}
         msgs.push(`오늘 오전 성과: ${afFmtD(p.date)}`);
@@ -23172,17 +23185,14 @@ async function afIngest(files){
       continue;
     }
     const crd=res.wb&&afParseCrd(res.wb,f.name);
-    if(crd){crd.src='끌어놓음';
-      if(afYest&&crd.date===afYest.date){afCrdY=crd;msgs.push(`어제 1-2 고객관리: 신용정보 보류 ${crd.n}건`);}
-      else{afCrdT=crd;msgs.push(`오늘 1-2 고객관리(${afFmtD(crd.date)}): 신용정보 보류 ${crd.n}건`);}
-      continue;}
+    if(crd){msgs.push(afApplyCrd(crd));continue;}
     const inf=res.wb&&afParseInflow(res.wb,f.name);
     if(inf){afInflow=inf;afTotOv={};msgs.push(`실제 유입 DB: 영어 ${inf.eng}건 · 톡이즈 ${inf.tz}건${inf.other?` · 기타 ${inf.other}건(안 나눔)`:''}`);continue;}
     const ct=res.wb&&afParseCont(res.wb,f.name);
     if(ct){
       if(!ct.date){msgs.push(`${f.name}: 신청일을 못 찾았어요`);continue;}
       ct.src='끌어놓음';
-      if(!afToday||ct.date>=afToday.date||ct.date>=afTodayISO()){
+      if(ct.date>=afTodayISO()){
         afToday=ct;
         if(!afYestAuto&&afYest&&afYest.date>=ct.date){afYestAuto=true;afYest=null;}
         msgs.push(`오늘 오전 일계약: ${afFmtD(ct.date)} 신청자관리 — 일계약 ${ct.nDay}건 (IN ${ct.nIn}건 제외)`);
@@ -23356,9 +23366,14 @@ function afRenderSrc(){
       `<button class="pv-btn tg-mini" onclick="afRefreshYest(true)">다시 찾기</button>`));
   const sh=afSheet,inf=afInflow;
   const infBox=`<div class="af-src${inf?'':' af-src-empty'}"><div class="af-src-t">실제 유입 DB (나눌 수량)</div>${inf?`<div class="af-src-d" style="font-size:15px">영어 ${inf.eng}건 · 톡이즈 ${inf.tz}건</div><div class="af-src-f">${afEsc(inf.fileName)} · 유입 ${afEsc(inf.from.slice(5))} ~ ${afEsc(inf.to.slice(11))}${inf.other?` · 기타 ${inf.other}건 제외`:''}</div><button class="pv-btn tg-mini" onclick="afClearInflow()">지우기</button>`:'<div class="af-src-f"><b>DB수 파일을 끌어놓으세요</b><br>제품(코드)타입 뇌새김 → 영어, 톡이즈 → 톡이즈 건수를 「오후」 열 수량으로 써요. 없으면 현황표에 써놓은 값 합계</div>'}</div>`;
+  const cy=afCrdY,ct=afCrdT,crdUp=!!((cy&&cy.src==='올림')||(ct&&ct.src==='올림'));
+  const crdBox=`<div class="af-src${cy||ct?'':' af-src-empty'}"><div class="af-src-t">톡이즈 신용정보 보류 (1-2)</div>
+    <div class="af-src-d" style="font-size:15px">어제 ${cy?cy.n+'건':'-'} · 오늘 ${ct?ct.n+'건':'-'}</div>
+    <div class="af-src-f">${[cy,ct].filter(Boolean).map(x=>`${x.src==='올림'?'올림':'공용폴더'} · ${afEsc(x.fileName||'')}`).filter((v,i,a)=>a.indexOf(v)===i).join('<br>')||'1-2 고객관리 파일을 올리세요 (고객상태 「신용정보 보류」만 셈)'}</div>
+    <label class="pv-btn pv-dark tg-mini" style="cursor:pointer">파일 올리기<input type="file" accept=".xlsx,.xls" multiple hidden onchange="afIngest([...this.files]);this.value=''"></label>${crdUp?` <button class="pv-btn tg-mini" onclick="afClearCrd()">지우기</button>`:''}</div>`;
   el.innerHTML=box('어제 계약 (×1점)',afYest,yExtra,yMsg||'파일 없음')+
     box('오늘 오전 일계약 (×2점)',afToday,afToday?`<button class="pv-btn tg-mini" onclick="afClearToday()">지우기</button>`:'','<b>오늘 신청자관리(일마감) 파일을 끌어놓으세요</b><br>분배일 = 오늘인 계약만 2점 (IN·재콜 제외)')+
-    `<div class="af-src${sh?'':' af-src-empty'}"><div class="af-src-t">DB 분배 현황표</div>${sh?`<div class="af-src-d" style="font-size:15px">${afEsc(sh.fileName)}</div><div class="af-src-f">${afEsc(sh.sheetName)} 시트 · 대상 열 ${sh.cols.map(c=>`<b>${c.letter}</b> ${afEsc(c.label)}`).join(', ')}</div><button class="pv-btn tg-mini" onclick="afClearSheet()">지우기</button>`:'<div class="af-src-f"><b>현황표 엑셀을 끌어놓으세요</b><br>「오후…」「…(영)」「…(톡)」 열만 다시 나눠요</div>'}</div>`+infBox;
+    `<div class="af-src${sh?'':' af-src-empty'}"><div class="af-src-t">DB 분배 현황표</div>${sh?`<div class="af-src-d" style="font-size:15px">${afEsc(sh.fileName)}</div><div class="af-src-f">${afEsc(sh.sheetName)} 시트 · 대상 열 ${sh.cols.map(c=>`<b>${c.letter}</b> ${afEsc(c.label)}`).join(', ')}</div><button class="pv-btn tg-mini" onclick="afClearSheet()">지우기</button>`:'<div class="af-src-f"><b>현황표 엑셀을 끌어놓으세요</b><br>「오후…」「…(영)」「…(톡)」 열만 다시 나눠요</div>'}</div>`+infBox+crdBox;
   const w=[];
   if(afToday&&afToday.date!==afTodayISO())w.push(`오늘 오전 파일 날짜가 오늘이 아니에요 (${afFmtD(afToday.date)})`);
   if(!afToday)w.push('오늘 오전 파일이 아직 없어서 어제 계약만으로 계산하고 있어요');
