@@ -22750,7 +22750,7 @@ function afColPools(label){
   const s=String(label||'').replace(/\s+/g,'');
   if(/\(영\)$/.test(s))return ['eng'];
   if(/\(톡\)$/.test(s))return ['tz'];
-  if(/^오후/.test(s))return ['eng','tz'];
+  if(/^오후/.test(s)&&!/반차|결근|조퇴|지각|휴가|외출|연차/.test(s))return ['eng','tz'];
   return null;
 }
 function afExcludes(){let s='';try{s=localStorage.getItem('af_exclude')||'';}catch(e){}return s.split(/[\s,·]+/).map(x=>x.trim()).filter(Boolean);}
@@ -22924,7 +22924,8 @@ function afParseSheet(wb,fileName,buf){
     if(isNaN(nc)||nameCnt[nc]<5)continue;
     // 머리글 = 대상 열 이름이 가장 많이 나온 행 (현황표는 코디 표 아래 96행에 있다)
     let best=-1,bestN=0;
-    aoa.forEach((r,i)=>{const n=(r||[]).filter(v=>typeof v==='string'&&afColPools(v)).length;if(n>bestN){bestN=n;best=i;}});
+    aoa.forEach((r,i)=>{if((r||[]).some(v=>typeof v==='string'&&/^\s*\(R_/.test(v)))return;   // 코디 행(근태 값 '오후 반차' 등)은 머리글이 아니다
+      const n=(r||[]).filter(v=>typeof v==='string'&&afColPools(v)).length;if(n>bestN){bestN=n;best=i;}});
     if(best<0)continue;
     // 그룹 열 = 「그룹」 머리글이 있는 열(현재 I열), 없으면 I열
     let gc=-1;
@@ -23346,7 +23347,8 @@ function afAllocate(){
     const infCol=infN>0?Math.max(0,cols.findIndex(c=>c.label.includes('오후'))):-1;   // 유입 DB는 구분 없이 「오후」 열(없으면 첫 대상 열)로
     const colTot=cols.map((c,ci)=>{const k=c.c+'|'+pk;return k in afTotOv?afTotOv[k]:ci===infCol?infN:all.filter(r=>touched.has(r.r)).reduce((s,r)=>s+r.vals[c.c],0);});
     const total=colTot.reduce((a,b)=>a+b,0);
-    const tot=afLRM(total,elig,'score');
+    elig.forEach(p=>p.one=1);
+    const tot=afLRM(total,elig,pk==='tz'?'one':'score');   // 톡이즈는 받을지만 점수로 정하고 수량은 1/n (사용자 지정 2026-12-02)
     // 톡이즈 휴일 근무자는 최소 1개 — 0개면 가장 많이 받은 사람(모두 1개면 휴일 근무 아닌 최저점자)에게서 1개 가져온다(합계 유지)
     if(pk==='tz')elig.forEach((p,i)=>{if(!p.hol||tot[i]>0)return;let m=-1;tot.forEach((v,j)=>{if(v>1&&(m<0||v>tot[m]))m=j;});
       if(m<0)for(let j=elig.length-1;j>=0;j--)if(tot[j]>0&&!elig[j].hol){m=j;break;}   // 모두 1개뿐이면 휴일 근무가 아닌 사람 중 점수 낮은 사람에게서
@@ -23437,7 +23439,7 @@ function afRenderResult(){
       for(const p of list){
         const off=P.roleMode?!p.amt:p.score<(P.MS||AF_MIN_SCORE);
         const catTxt=P.catMode&&p.cat?P.cats.filter(x=>p.cat[x.key]).map(x=>`${x.label.replace('계열','')} ${p.cat[x.key]}`).join(' · '):'';
-        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.bare)}</b>${p.hol?' <span class="tg-tag">휴일근무</span>':''}</td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}${p.role==='W'?` <span class="tg-src">오전 ${p.am}</span>`:''}${p.role?` <span class="tg-src">${p.role}${p.how?'·'+p.how:''}</span>`:''}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b>${catTxt?`<div class="tg-src" style="white-space:nowrap">${catTxt}</div>`:''}</td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
+        h+=`<tr class="${off?'tg-off':''}"><td><b>${afEsc(p.raw||p.bare)}</b>${p.hol?' <span class="tg-tag">휴일근무</span>':''}</td><td>${afEsc(p.center)}</td><td style="text-align:center">${afEsc(p.grp)}${p.role==='W'?` <span class="tg-src">오전 ${p.am}</span>`:''}${p.role?` <span class="tg-src">${p.role}${p.how?'·'+p.how:''}</span>`:''}</td><td class="n">${p.yc}</td><td class="n">${p.td}</td><td class="n"><b>${p.score}</b></td>${P.cols.map(c=>{const o=p.vals[c.c],n=p.by[c.c];return `<td class="n${n?' af-db':''}"><span class="tg-src">${o}</span> → <b>${n}</b>${catTxt?`<div class="tg-src" style="white-space:nowrap">${catTxt}</div>`:''}</td>`;}).join('')}${multi?`<td class="n af-db">${p.total}</td>`:''}</tr>`;
       }
       h+='</table></div>';
     }
@@ -23499,7 +23501,7 @@ function afSetCell(xml,ref,row,val){
 function afOutRows(){
   const a=afAllocate();
   const head=['코디명','DB개수'],rows=[];
-  for(const pk in a.pools){const P=a.pools[pk];P.elig.filter(p=>p.total>0).forEach(p=>rows.push([p.bare,p.total]));}
+  for(const pk in a.pools){const P=a.pools[pk];P.elig.filter(p=>p.total>0).forEach(p=>rows.push([p.raw||p.bare,p.total]));}
   return {head,rows};
 }
 async function afCopy(){
