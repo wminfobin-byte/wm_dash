@@ -4823,6 +4823,7 @@ function isHoliday(d){
 // 최신 공휴일(임시공휴일·재지정 포함)을 받아 Set·localStorage 캐시에 병합한다.
 // data.go.kr 천문연구원 API가 가장 정확하나 브라우저 CORS 미허용 → CORS 허용되는 Nager 사용.
 const HOLIDAY_CACHE_KEY='wm_holidays_cache';
+const SHARED_HOLIDAYS_URL='https://wminfobin-byte.github.io/wm_worklog/holidays.json';
 const HOLIDAYS_BASELINE=new Set(HOLIDAYS); // 캐시/API 주입 전 하드코딩 목록 (로그·구분용)
 // 캐시를 동기적으로 Set에 주입 (isHoliday는 동기 호출이므로 로드 시점에 즉시 반영돼야 함)
 (function seedHolidayCache(){
@@ -4842,7 +4843,12 @@ async function refreshHolidaysFromAPI(force){
   }
   const yr=new Date().getFullYear();
   let added=false; const collected=[];
-  for(const y of [yr-1,yr,yr+1]){
+  // 1순위: 공용 공휴일 파일(cms_auto가 공공데이터포털 특일정보에서 받아 올림, 5/1 노동절 포함). 못 읽으면 Nager
+  try{
+    const r=await fetch(SHARED_HOLIDAYS_URL,{cache:'no-store'});
+    if(r.ok){ const j=await r.json(); for(const d of Object.keys((j&&j.items)||{})){ collected.push(d); if(!HOLIDAYS.has(d)){HOLIDAYS.add(d); added=true;} } }
+  }catch(e){ console.warn('[holiday] 공용 파일 조회 실패',e); }
+  if(!collected.length) for(const y of [yr-1,yr,yr+1]){
     try{
       const res=await fetch(`https://date.nager.at/api/v3/PublicHolidays/${y}/KR`);
       if(!res.ok) continue;
