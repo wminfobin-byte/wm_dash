@@ -383,6 +383,14 @@ gd는 `{files,results}` 객체라 그룹 분할 대상이 아니므로 `files` �
 - **화면**: 기간·빠른기간 + 매체/패키지 칩 필터 → KPI 4종(총광고비·총DB·평균단가·일평균, 전기 대비) → 일자별 추이 차트(매체 스택 막대 + 단가 선) → 일자별 표(펼치면 매체·패키지 상세, **월누적·월 일평균 열은 기간 필터와 무관하게 그 달 전체 기준**) → 매체×패키지 매트릭스 → 매체별 요약 → 월별 요약 → 보고서 기재 월 누적 단가.
 - **핵심 함수**: `acParseReport`/`acCompute`/`acMonthStats`/`acRender`(+`acExportSection`·`acDailySection`·`acMatrixSection`·`acMediaSection`·`acMonthSection`·`acCumSection`)/`acTsv`/`acDownloadExcel`(당일·월누적·월별요약 3시트)/`acSavePaste`/`acRestoreSync`. 탭 등록 = `switchPage` 훅 + `AUTH_ACCOUNTS`(info_bin) + 헤더 `headerRight-ad-cost`.
 
+## WM 취소율 — 공용폴더 자동 업데이트 (2026-12-04, `cdAutoScan`)
+
+탭을 열 때(`switchPage` 훅)·헤더 [공용폴더 새로고침]에서 계열별성과와 같은 공용폴더 핸들(`spDirHandle`)로 읽는다. 직접 업로드도 그대로 된다.
+- **명단**: `2-8 그룹표기엑셀` 최신 `WM_근태보고_그룹_YYYYMM.xls` — 파일명·수정시각(`mtime`)이 바뀌면 덮어쓰기.
+- **신청자 일마감**: `1-5 신청자관리(일마감)/YYYY-MM/신청자관리_YYMMDD.xlsx` 중 2026-01(`CD_AUTO_FROM`) 이후, 같은 파일명이 없는 것만 추가.
+- **신청자 전체** / **고객관리(브레인키)**: 공용폴더 `WM취소율 전체기간/` 의 최신 `취소율_전체_*.xlsx` / `브레인키_고객_*.xlsx`. 이 PC 작업 스케줄러 「WM 취소율 전체기간」이 매일 21:00 `cms_auto/cancel_full.mjs`를 돌려 만든다 — ① 1-5 신청자관리 오더일 2026-01-01~당일(약 8분, 비밀번호는 `cms_account.txt`로 풀어 새 파일) ② 1-2 고객관리 초기화·오더일 같은 기간·5000을 **한 달씩**(엑셀 15,000건 한도, 넘으면 반으로 나눠) 받아 고객키로 합침. 최근 3개 파일만 남긴다. 자동 파일(접두어)만 교체하고 손으로 올린 전체 파일은 남긴다.
+- 폴더·파일 이름에 `신청자관리`·`일마감`·`누적`·`고객관리`·`명단` 등을 넣지 말 것 — sp 계열 스캔(`spDetectType`)이 오인해 가져간다.
+
 ## WM 취소율 엑셀 — 취소고객(강동·당산) 시트
 
 `cdDownloadExcel`이 `개인별 취소율` 시트 바로 뒤에 `cdBuildCancelCustSheet`로 **강동·당산 센터(`CD_CX_CENTERS`) 취소 고객 명단**을 붙인다(현재 기간·서브탭 필터 그대로, 배송전·배송후 취소 모두). 열 = 센터·코디명·고객명·전화번호·주문키·패키지·신청일·취소구분, 코디별 소계 행(`코디 (N건)`).

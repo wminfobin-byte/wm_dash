@@ -1185,6 +1185,7 @@ tr.vc-left:hover{opacity:.75}
       <div class="status-dot" id="cd-dot-attend"></div>
     </div>
     <span id="cdLastUpdate" style="font-size:12px;color:rgba(255,255,255,.6);white-space:nowrap"></span>
+    <button class="btn-header" onclick="cdAutoScan(true)" title="공용폴더에서 신청자 일마감·명단·전체기간·브레인키 고객관리(매일 21시 자동 다운로드) 다시 읽기">공용폴더 새로고침</button>
     <button class="btn-header" onclick="cdOpenModal('upload')">파일 업로드</button>
     <button class="btn-header" onclick="cdOpenModal('manage')">파일 관리</button>
     <div class="header-sep"></div>
@@ -4676,6 +4677,7 @@ function switchPage(pageId){
   // 페이지별 헤더 우측 버튼 전환
   document.getElementById('headerRight-ngroup').style.display = pageId==='ngroup' ? 'flex' : 'none';
   document.getElementById('headerRight-cancel-dash').style.display = pageId==='cancel-dash' ? 'flex' : 'none';
+  if(pageId==='cancel-dash'&&typeof cdAutoScan==='function')setTimeout(()=>cdAutoScan(false),0);
   const hrIa=document.getElementById('headerRight-inflow');
   if(hrIa) hrIa.style.display = pageId==='inflow' ? 'flex' : 'none';
   const hrDp=document.getElementById('headerRight-daily-perf');
@@ -6182,6 +6184,81 @@ function cdUpdateUploadStatus(){
   const hasAttend=cdGetFilesByType('attend').length>0;
   const hasApp=cdGetFilesByType('app-daily').length>0||cdGetFilesByType('app').length>0;
   document.getElementById('cdBtnGenerate').disabled=!(hasAttend&&hasApp);
+}
+// ── 공용폴더 자동 업데이트 (2026-12-04) ──
+// 탭을 열 때(또는 [공용폴더 새로고침]) 계열별성과와 같은 공용폴더(09_WM_데일리 성과 RAW)에서 읽는다.
+//  · 명단 = 2-8 그룹표기엑셀의 최신 WM_근태보고_그룹_YYYYMM.xls (바뀌었으면 덮어쓰기)
+//  · 신청자 일마감 = 1-5 신청자관리(일마감)/YYYY-MM/신청자관리_YYMMDD.xlsx 중 2026-01 이후, 아직 없는 파일만 추가
+//  · 신청자 전체 = 「WM취소율 전체기간」 폴더의 최신 취소율_전체_*.xlsx — cms_auto/cancel_full.mjs가 매일 21:00에
+//    CMS 1-5를 오더일 2026-01-01~당일로 받아 비밀번호를 풀어 저장한다. 새 파일이면 예전 자동 파일을 지우고 넣는다.
+//  · 고객관리(브레인키) = 같은 폴더의 최신 브레인키_고객_*.xlsx — 같은 스크립트가 1-2 고객관리(초기화·오더일 같은 기간·5000)를
+//    한 달씩 받아(엑셀 15,000건 한도, 넘으면 반으로 나눠) 고객키로 합친 것. 덮어쓰기.
+const CD_AUTO_FROM='2026-01', CD_FULL_DIR='WM취소율 전체기간', CD_FULL_PREFIX='취소율_전체_', CD_CUST_PREFIX='브레인키_고객_';
+let cdScanBusy=false;
+function cdParseBuf(buf,type){
+  const wb=XLSX.read(new Uint8Array(buf),{type:'array',cellDates:true});
+  const ws=wb.Sheets[wb.SheetNames[0]];
+  return type==='attend'?XLSX.utils.sheet_to_json(ws,{defval:''}):XLSX.utils.sheet_to_json(ws,{header:1,defval:'',raw:false});
+}
+async function cdAddRecord(type,fileName,data,mtime){
+  if(type==='app'||type==='app-daily'){try{await cdInfoHarvest(data);}catch(e){console.warn('고객정보 캐시 오류:',e);}}
+  const record={type,fileName,uploadTime:Date.now(),data,src:'공용폴더',mtime:mtime||0};
+  const id=await cdIdbAdd(record);record.id=id;cdAllFiles.push(record);
+}
+async function cdAutoScan(request){
+  if(cdScanBusy)return;cdScanBusy=true;
+  const msg=t=>{const el=document.getElementById('cdLastUpdate');if(el)el.textContent=t;};
+  const out={daily:0,attend:'',full:'',cust:''};
+  try{
+    if(typeof spIdb!=='undefined'&&!spIdb&&typeof spOpenIDB==='function')await spOpenIDB();
+    spDirHandle=spDirHandle||await spIdbGetHandle();
+    if(!spDirHandle){msg('공용폴더 미연결 (계열별성과 탭에서 연결)');return;}
+    if(!await spVerifyPerm(spDirHandle,!!request)){msg('공용폴더 허용 필요 → [공용폴더 새로고침]');return;}
+    const sub=async test=>{for await(const [n,h] of spDirHandle.entries())if(h.kind==='directory'&&test(n))return h;return null;};
+    msg('공용폴더 확인 중…');
+    // 1) 명단
+    const ad=await sub(n=>n.startsWith('2-8'));
+    if(ad){let best=null;for await(const [n,h] of ad.entries())if(h.kind==='file'&&/^WM_근태보고_그룹_\d{6}\.xls/.test(n)&&(!best||n>best.name))best=h;
+      if(best){const f=await best.getFile();const cur=cdGetLatest('attend');
+        if(!cur||cur.fileName!==best.name||(cur.mtime||0)<f.lastModified){
+          const data=cdParseBuf(await f.arrayBuffer(),'attend');
+          for(const o of cdAllFiles.filter(x=>x.type==='attend'))await cdIdbDelete(o.id);cdAllFiles=cdAllFiles.filter(x=>x.type!=='attend');
+          await cdAddRecord('attend',best.name,data,f.lastModified);out.attend=best.name;}}}
+    // 2) 신청자 일마감 (2026-01 이후, 없는 파일만)
+    const dd=await sub(n=>n.includes('신청자관리')&&n.includes('일마감'));
+    if(dd){const have=new Set(cdGetFilesByType('app-daily').map(f=>f.fileName));const todo=[];
+      for await(const [mn,mh] of dd.entries()){if(mh.kind!=='directory'||!/^\d{4}-\d{2}$/.test(mn)||mn<CD_AUTO_FROM)continue;
+        for await(const [n,h] of mh.entries())if(h.kind==='file'&&/^신청자관리_\d{6}\.xlsx$/.test(n)&&!have.has(n))todo.push(h);}
+      todo.sort((a,b)=>a.name.localeCompare(b.name));
+      for(let i=0;i<todo.length;i++){msg(`신청자 일마감 가져오는 중 ${i+1}/${todo.length}`);
+        try{const f=await todo[i].getFile();await cdAddRecord('app-daily',todo[i].name,cdParseBuf(await f.arrayBuffer(),'app-daily'),f.lastModified);out.daily++;}catch(e){console.warn('일마감 읽기 실패',todo[i].name,e);}}}
+    // 3) 신청자 전체 (cms_auto 21:00 자동 다운로드)
+    const fd=await sub(n=>n===CD_FULL_DIR);
+    if(fd){let best=null;for await(const [n,h] of fd.entries())if(h.kind==='file'&&n.startsWith(CD_FULL_PREFIX)&&n.endsWith('.xlsx')&&(!best||n>best.name))best=h;
+      if(best&&!cdGetFilesByType('app').some(f=>f.fileName===best.name)){
+        msg('신청자 전체 파일 읽는 중…');const f=await best.getFile();
+        const data=cdParseBuf(await f.arrayBuffer(),'app');
+        for(const o of cdAllFiles.filter(x=>x.type==='app'&&x.fileName.startsWith(CD_FULL_PREFIX)))await cdIdbDelete(o.id);
+        cdAllFiles=cdAllFiles.filter(x=>!(x.type==='app'&&x.fileName.startsWith(CD_FULL_PREFIX)));
+        await cdAddRecord('app',best.name,data,f.lastModified);out.full=best.name;}
+      // 4) 고객관리(브레인키) — 같은 폴더의 최신 브레인키_고객_*.xlsx (1-2 고객관리를 오더일 한 달씩 받아 합친 것, 덮어쓰기)
+      let cb=null;for await(const [n,h] of fd.entries())if(h.kind==='file'&&n.startsWith(CD_CUST_PREFIX)&&n.endsWith('.xlsx')&&(!cb||n>cb.name))cb=h;
+      const curC=cdGetLatest('cust');
+      if(cb&&(!curC||curC.fileName!==cb.name)){
+        msg('고객관리(브레인키) 파일 읽는 중…');const f=await cb.getFile();
+        const data=cdParseBuf(await f.arrayBuffer(),'cust');
+        for(const o of cdAllFiles.filter(x=>x.type==='cust'))await cdIdbDelete(o.id);cdAllFiles=cdAllFiles.filter(x=>x.type!=='cust');
+        await cdAddRecord('cust',cb.name,data,f.lastModified);out.cust=cb.name;}}
+    const changed=out.daily||out.attend||out.full||out.cust;
+    cdUpdateStatusDots();
+    if(changed){
+      if(typeof wmSyncMarkDirty==='function')try{wmSyncMarkDirty();}catch(e){}
+      const ok=cdGetFilesByType('attend').length>0&&(cdGetFilesByType('app-daily').length>0||cdGetFilesByType('app').length>0);
+      if(ok)await cdGenerate();
+    }
+    msg('공용폴더 '+(changed?[out.daily?`일마감 ${out.daily}개`:'',out.attend?'명단':'',out.full?'전체기간':'',out.cust?'고객관리(브레인키)':''].filter(Boolean).join('·')+' 반영':'최신')+' · '+new Date().toTimeString().slice(0,5));
+  }catch(e){console.warn('WM 취소율 공용폴더',e);msg('공용폴더 읽기 실패: '+e.message);}
+  finally{cdScanBusy=false;}
 }
 function cdUpdateStatusDots(){['app-daily','app','cust','attend'].forEach(k=>{document.getElementById(`cd-dot-${k}`).classList.toggle('ok',cdGetFilesByType(k).length>0);});}
 
