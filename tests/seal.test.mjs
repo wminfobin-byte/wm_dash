@@ -1,0 +1,93 @@
+// node --test — 동기화 파일 잠금(wmSeal/wmUnseal). index.html의 ==WMSEAL-START==~==WMSEAL-END== 구간만 떼어 시험.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const block = html.match(/\/\/ ==WMSEAL-START==[\s\S]*?\/\/ ==WMSEAL-END==/);
+const KEY_A = Buffer.alloc(64, 1).toString('base64');
+const KEY_B = Buffer.alloc(64, 2).toString('base64');
+
+function load(key = KEY_A) {
+  assert.ok(block, 'index.html에 ==WMSEAL-START==~==WMSEAL-END== 구간이 있어야 함');
+  const ls = new Map(key ? [['wm_phk', key]] : []);
+  const ctx = {
+    crypto: globalThis.crypto, TextEncoder, Uint8Array, Error, Promise, atob, btoa,
+    localStorage: { getItem: k => (ls.has(k) ? ls.get(k) : null), setItem: (k, v) => ls.set(k, String(v)), removeItem: k => ls.delete(k) },
+    WM_PHK_LS: 'wm_phk',
+    _b64d: b => new Uint8Array(Buffer.from(b, 'base64')),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(block[0].replace(/^const /gm, 'var ').replace(/^let /gm, 'var '), ctx);
+  return { ctx, ls };
+}
+const bytes = s => new Uint8Array(Buffer.from(s));
+
+test('잠근 파일은 WDS1로 시작하고 원문이 안 보이며 같은 열쇠로 풀린다', async () => {
+  const { ctx } = load();
+  const plain = bytes('PK-zip 코디 홍길동 성과 12건');
+  const sealed = await ctx.wmSeal(plain);
+  assert.deepEqual([...sealed.slice(0, 4)], [0x57, 0x44, 0x53, 0x31]);
+  assert.ok(!Buffer.from(sealed).includes(Buffer.from('코디')));
+  assert.deepEqual(Buffer.from(await ctx.wmUnseal(sealed)), Buffer.from(plain));
+});
+
+test('같은 내용은 항상 같은 바이트(안 바뀐 탭 건너뛰기 유지), 다른 내용은 다른 바이트', async () => {
+  const { ctx } = load();
+  const a1 = await ctx.wmSeal(bytes('same'));
+  const a2 = await ctx.wmSeal(bytes('same'));
+  const b = await ctx.wmSeal(bytes('diff'));
+  assert.deepEqual(Buffer.from(a1), Buffer.from(a2));
+  assert.notDeepEqual(Buffer.from(a1.slice(4, 16)), Buffer.from(b.slice(4, 16)));
+});
+
+test('잠그지 않은 예전 파일은 그대로 돌려준다', async () => {
+  const { ctx } = load();
+  const old = bytes('PK\u0003\u0004 old zip');
+  assert.equal(await ctx.wmUnseal(old), old);
+});
+
+test('열쇠가 없으면 잠그지 않고 멈춘다(원문 업로드 방지)', async () => {
+  const { ctx } = load(null);
+  await assert.rejects(() => ctx.wmSeal(bytes('x')), /다시 로그인/);
+});
+
+test('열쇠가 다르면 풀지 못하고 다시 로그인하라고 알린다', async () => {
+  const a = load(KEY_A), b = load(KEY_B);
+  const sealed = await a.ctx.wmSeal(bytes('x'));
+  await assert.rejects(() => b.ctx.wmUnseal(sealed), /다시 로그인/);
+});
+
+test('이 PC 열쇠가 바뀌면 새 열쇠로 다시 만든다', async () => {
+  const { ctx, ls } = load(KEY_A);
+  const s1 = await ctx.wmSeal(bytes('x'));
+  ls.set('wm_phk', KEY_B);
+  const s2 = await ctx.wmSeal(bytes('x'));
+  assert.notDeepEqual(Buffer.from(s1), Buffer.from(s2));
+  await assert.rejects(() => ctx.wmUnseal(s1), /다시 로그인/);
+});
+
+test('업로드는 압축본을 잠가서 올리고, 받기(v3·v2)는 풀어서 읽는다', () => {
+  const up = html.slice(html.indexOf('async function _doSyncUpload('), html.indexOf('async function fetchSyncCtx('));
+  assert.match(up, /const comp=await wmSeal\(await zip\.generateAsync\(/);
+  const down = html.slice(html.indexOf('async function fetchSyncPayload('), html.indexOf('function doSyncDownloadManual('));
+  assert.equal((down.match(/JSZip\.loadAsync\(await wmUnseal\(buf\)\)/g) || []).length, 2);
+});
+
+test('동기화 데이터는 사이트 레포가 아닌 wm_dash_share에 둔다', () => {
+  assert.match(html, /const SYNC_REPO='wminfobin-byte\/wm_dash_share';/);
+});
+
+test('잠긴 매니페스트(v3)를 받기 전에 열쇠부터 확인한다(큰 파일을 받고 나서 실패하지 않게)', () => {
+  const down = html.slice(html.indexOf('async function fetchSyncPayload('), html.indexOf('function doSyncDownloadManual('));
+  const v3 = down.indexOf('if(manifest.v===3');
+  const firstRead = down.indexOf('readParts(', v3);
+  const keyCheck = down.indexOf('await wmSealKeys()', v3);
+  assert.ok(keyCheck > v3 && keyCheck < firstRead);
+});
+
+test('풀 때 큰 사본을 만들지 않는다(subarray)', () => {
+  assert.match(block[0], /b\.subarray\(4,16\)/);
+  assert.match(block[0], /b\.subarray\(16\)/);
+});
