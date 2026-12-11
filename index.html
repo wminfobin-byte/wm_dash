@@ -3333,6 +3333,7 @@ async function _autoSyncDownload(opts){
     };
     // ① 매니페스트(수 KB)만 먼저 읽는다. 예전엔 100MB를 다 받은 '뒤에' 최신 여부를 봤다.
     const ctx=await fetchSyncCtx();
+    if(ctx.empty){ wmLoad.range(wmLoad.pct,100); wmLoad.frac(1,'올라온 데이터가 아직 없습니다',''); wmSyncSetDownloadStatus('ok'); return; }   // 받을 게 없다 — 오류 아님
     const remoteTs=ctx.ts||0;
     remoteNewer=remoteTs>localSyncTs;
     // payload.X 존재 여부 ≡ 매니페스트에 그 슬라이스가 있는지 (업로더가 값 있는 키만 올리므로 동치)
@@ -4172,10 +4173,11 @@ async function fetchSyncCtx(){
     }
   }catch(e){/* API 실패(rate limit 등) 시 raw URL fallback */}
   const bust=(u)=>pinned?u:`${u}?t=${Date.now()}`;   // SHA 고정이면 URL 자체가 unique
-  let manifest=null;
+  let manifest=null, empty=false;
   try{
     const mRes=await fetch(bust(`${base}/${SYNC_MANIFEST}`),{cache:'no-store'});
     if(mRes.ok) manifest=await mRes.json();
+    else if(mRes.status===404) empty=true;   // 공유 레포에 아직 아무것도 안 올라옴 (2026-12-11 새로 시작한 뒤 첫 업로드 전) — 네트워크 오류는 empty가 아니다
   }catch(e){/* 매니페스트 없음 = 아주 구 포맷 */}
   // 슬라이스 키 목록 + 키별 내용 서명(그룹 sha를 이어붙인 값)
   const keys=new Set(), sigParts={};
@@ -4189,7 +4191,7 @@ async function fetchSyncCtx(){
   }
   const sig={};
   if(sigOk) for(const k of Object.keys(sigParts)) sig[k]=sigParts[k].join('|');
-  return {base, bust, manifest, keys,
+  return {base, bust, manifest, keys, empty,
           sig,                                    // 구 매니페스트(shas 없음)면 빈 객체 → 전량 다운로드
           ts:(manifest&&((manifest.payloadMeta&&manifest.payloadMeta.ts)||manifest.ts))||0};
 }
