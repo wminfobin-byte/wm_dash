@@ -4177,7 +4177,7 @@ async function fetchSyncCtx(){
   try{
     const mRes=await fetch(bust(`${base}/${SYNC_MANIFEST}`),{cache:'no-store'});
     if(mRes.ok) manifest=await mRes.json();
-    else if(mRes.status===404) empty=true;   // 공유 레포에 아직 아무것도 안 올라옴 (2026-12-11 새로 시작한 뒤 첫 업로드 전) — 네트워크 오류는 empty가 아니다
+    else if(mRes.status===404&&pinned) empty=true;   // 공유 레포에 아직 아무것도 안 올라옴 (2026-12-11 새로 시작한 뒤 첫 업로드 전). 커밋 고정 못 한 404(레포 이름·비공개)나 네트워크 오류는 empty가 아니다
   }catch(e){/* 매니페스트 없음 = 아주 구 포맷 */}
   // 슬라이스 키 목록 + 키별 내용 서명(그룹 sha를 이어붙인 값)
   const keys=new Set(), sigParts={};

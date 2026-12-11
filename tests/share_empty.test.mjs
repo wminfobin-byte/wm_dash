@@ -8,11 +8,11 @@ import vm from 'node:vm';
 const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const fn = html.match(/async function fetchSyncCtx\(\)\{[\s\S]*?\r?\n\}\r?\n/);
 
-function load(manifestStatus) {
+function load(manifestStatus, apiOk = true) {
   const ctx = {
     SYNC_REPO: 'o/r', SYNC_MANIFEST: 'sync_manifest.json', Date, Object, Array, Set, JSON,
     fetch: async url => /api\.github\.com/.test(url)
-      ? { ok: true, json: async () => ({ sha: 'abc' }) }
+      ? { ok: apiOk, json: async () => ({ sha: 'abc' }) }
       : { ok: manifestStatus === 200, status: manifestStatus, json: async () => ({ v: 3, ts: 5, slices: [] }) },
   };
   vm.createContext(ctx);
@@ -38,4 +38,9 @@ test('자동 받기: ctx.empty면 받기 전에 끝낸다(오류로 두지 않�
   const i = html.indexOf('const ctx=await fetchSyncCtx();'), j = html.indexOf('const payload=await fetchSyncPayload(onProg, ctx', i);
   assert.ok(i > 0 && j > i);
   assert.match(html.slice(i, j), /if\(ctx\.empty\)\{[^}]*wmSyncSetDownloadStatus\('ok'/);
+});
+
+// QA M-2: 커밋 고정(commits API)을 못 했는데 404면 레포 이름이 틀렸거나 비공개일 수 있다 → empty로 숨기지 않는다
+test('fetchSyncCtx: 커밋 고정 못 하고 404면 empty가 아니다(설정 오류를 가리지 않게)', async () => {
+  assert.equal((await load(404, false)).empty, false);
 });
