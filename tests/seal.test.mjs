@@ -140,3 +140,20 @@ test('예전 WDS1(로그인 열쇠만)은 읽기만 된다', async () => {
   const again = await ctx.wmSeal(bytes('old'));
   assert.equal(again[3], 0x32);
 });
+
+test('주소 열쇠가 없으면 자동 받기·주기 확인·자동 올리기가 시도하지 않고 안내만 띄운다', () => {
+  for (const name of ['async function wmSyncPullNow(', 'async function wmSyncPoll(', 'async function _wmAutoPush(']) {
+    const i = html.indexOf(name);
+    assert.ok(i > 0, name);
+    const head = html.slice(i, i + 400);
+    assert.match(head, /if\(!wmDashKey\(\)\)\{wmDashKeyNotice\(\);return/, name);
+  }
+  assert.match(html, /if\(!wmDashKey\(\)\)wmDashKeyNotice\(\);\s*\/\/[^\n]*\n\s*else await autoSyncDownload\(\{prog:true\}\);/);
+});
+
+test('주소의 열쇠는 저장 뒤 주소창에서 지운다', () => {
+  const i = html.indexOf('function wmDashKeyCapture(');
+  const body = html.slice(i, html.indexOf("window.addEventListener('hashchange',wmDashKeyCapture);"));
+  assert.match(body, /history\.replaceState\(null,'',location\.pathname\+location\.search\)/);
+  assert.ok(body.indexOf('wmDashKey();') < body.indexOf('replaceState'));
+});

@@ -3619,12 +3619,24 @@ async function wmUnseal(b){
 // ==WMSEAL-END==
 // 주소 열쇠가 없을 때 화면 위에 띄우는 안내 (한 번만)
 function wmDashKeyNotice(){
-  if(document.getElementById('wmDashKeyNotice'))return;
+  if(document.getElementById('wmDashKeyNotice')||!document.body)return;
   const d=document.createElement('div');d.id='wmDashKeyNotice';
   d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:13000;background:#fef3c7;color:#92400e;border-bottom:1px solid #f59e0b;padding:10px 16px;font-size:13px;text-align:center;';
   d.textContent='서버 데이터를 열 주소 열쇠가 이 PC에 없습니다. 담당자에게 받은 주소(#k=로 끝나는 주소)로 한 번 열어 주세요. 그 뒤로는 평소 주소로 열어도 됩니다.';
   document.body.appendChild(d);
 }
+// 주소에 열쇠가 있으면 저장하고 주소창에서 지운다 — 화면 캡처·주소 복사·방문 기록에 열쇠가 남지 않게.
+//  이미 열린 탭에 열쇠 주소를 붙여 넣으면(새로고침 없이 # 뒤만 바뀜) hashchange로 받는다.
+function wmDashKeyCapture(){
+  let h='';try{h=location.hash;}catch(e){}
+  if(!wmDashKeyFromHash(h))return;
+  wmDashKey();   // 저장
+  try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}
+  const n=document.getElementById('wmDashKeyNotice');if(n)n.remove();
+  if(window._wmBootDone&&typeof autoSyncDownload==='function')autoSyncDownload();
+}
+wmDashKeyCapture();
+window.addEventListener('hashchange',wmDashKeyCapture);
 const SYNC_PART_BYTES=20*1024*1024;          // 청크당 압축 바이트 한도(20MB) — base64≈27MB로 GitHub blob 요청 한도 이내
 const SLICE_GROUP_BYTES=16*1024*1024;        // 그룹당 JSON 문자열 예상 상한 — 한 번에 만드는 문자열을 작게 유지(OOM 방지)
 
@@ -3871,6 +3883,7 @@ function wmSyncBanner(mode,ts){
   else b.innerHTML=`<span>다른 PC에서 올린 새 데이터가 있습니다 (${t})</span><button class="btn btn-primary btn-sm" onclick="wmSyncPullNow()">지금 불러오기</button>`;
 }
 async function wmSyncPullNow(){
+  if(!wmDashKey()){wmDashKeyNotice();return;}   // 주소 열쇠 없으면 받아도 못 푼다
   const dirty=localStorage.getItem(WM_SYNC_DIRTY_KEY)==='1';
   if(dirty&&!confirm('이 PC에 아직 업로드하지 않은 변경사항이 있습니다.\n원격 데이터로 덮어쓸까요?'))return;
   const ts=parseInt(localStorage.getItem(WM_REMOTE_TS_KEY)||'0');
@@ -3885,6 +3898,7 @@ async function wmSyncPullNow(){
 }
 async function wmSyncPoll(force){
   if(!authUser||_wmPollBusy||window._wmSyncRestoring||window._wmSyncBusy)return;
+  if(!wmDashKey()){wmDashKeyNotice();return;}   // 주소 열쇠 없으면 매분 받기를 시도해 실패하는 일을 막는다
   if(document.hidden&&!force)return;                     // 백그라운드 탭은 건너뛰고, 돌아올 때 즉시 확인
   _wmPollBusy=true;
   try{
@@ -3930,6 +3944,7 @@ function wmAutoPush(opts){
 }
 async function _wmAutoPush(opts){
   if(!authUser)return {ok:false,why:'no-login'};
+  if(!wmDashKey()){wmDashKeyNotice();return {ok:false,why:'no-url-key'};}
   if(!opts.force&&localStorage.getItem(WM_AUTOPUSH_KEY)==='0')return {ok:false,why:'off'};
   const token=localStorage.getItem(SYNC_TOKEN_KEY);
   if(!token)return {ok:false,why:'no-token'};
