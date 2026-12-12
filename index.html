@@ -3249,7 +3249,8 @@ function applyAuth(){
         try{ await loaders[i][2](); }catch(e){ console.error(`[부팅] ${loaders[i][1]} 로드 실패`,e); }   // 한 탭이 실패해도 나머지·동기화는 진행
       }
       wmLoad.frac(1, '로컬 데이터 완료', `${loaders.length}/${loaders.length} 탭`);
-      await autoSyncDownload({prog:true});
+      if(!wmDashKey())wmDashKeyNotice();   // 주소 열쇠가 없으면 서버 데이터를 풀 수 없다 — 이유를 화면에 알린다
+      else await autoSyncDownload({prog:true});
     }catch(e){ console.error(e); }
     finally{ await wmLoad.done(); window._wmBootDone=true; }   // cms_auto/wmdash_sync.mjs가 이 표시로 부팅 끝을 기다린다
     if(typeof wmSyncStartPoll==='function') wmSyncStartPoll();
@@ -3546,25 +3547,59 @@ function doLogout(){
 //  Cloud Sync (GitHub API)
 // ═══════════════════════════════════════════
 // 동기화 데이터는 사이트 레포(wm_dash)가 아니라 wm_dash_share(공개)에 잠가서 둔다(2026-12-11).
-//  열쇠는 로그인할 때 풀리는 전화번호 키(wm_phk)에서 HKDF로 만든다 — 로그인한 사람만 풀 수 있다.
+//  열쇠는 로그인 열쇠(wm_phk)와 주소 끝 #k= 열쇠를 함께 써서 만든다 — 둘 다 가진 사람만 풀 수 있다(2026-12-12).
 const SYNC_REPO='wminfobin-byte/wm_dash_share';
 const SYNC_FILE='sync_data.json.gz';
 const SYNC_MANIFEST='sync_manifest.json';   // 청크 분할 매니페스트 (대용량 대비)
 const WM_SLICE_SIG_KEY='sync_slice_sig';    // {슬라이스키: 내용서명} — 이미 갖고 있는 슬라이스를 다시 안 받기 위한 비교값
 // ==WMSEAL-START== 동기화 파일 잠금 (tests/seal.test.mjs가 이 구간만 떼어 시험)
-//  형식: 'WDS1' + iv(12) + AES-GCM(압축본). iv = HMAC(내용) 앞 12바이트 → 같은 내용이면 같은 바이트라
-//  blob sha로 '안 바뀐 탭'을 건너뛰는 기존 동작이 그대로 산다.
-const WM_SEAL_MAGIC=[0x57,0x44,0x53,0x31];
-let _wmSealKeys=null;
-async function wmSealKeys(){
-  let b=null;try{b=localStorage.getItem(WM_PHK_LS);}catch(e){}
-  if(!b)throw new Error('데이터 열쇠가 없습니다 — 로그아웃 후 다시 로그인해 주세요.');
-  if(_wmSealKeys&&_wmSealKeys.src===b)return _wmSealKeys;
-  const ikm=await crypto.subtle.importKey('raw',_b64d(b),'HKDF',false,['deriveKey']);
-  const te=new TextEncoder(),salt=te.encode('wm_dash sync');
+//  열쇠 둘이 다 있어야 풀린다(2026-12-12): 로그인 열쇠(wm_phk) + 주소 끝 #k= 열쇠. 둘을 이어 붙여 HKDF로 만든다.
+//  주소 열쇠는 처음 한 번 #k= 주소로 열면 이 PC에 저장되고, 다음부터는 주소에 없어도 된다. # 뒤는 서버로 가지 않는다.
+//  형식: 'WDS2' + iv(12) + AES-GCM(압축본). iv = HMAC(내용) 앞 12바이트 → 같은 내용이면 같은 바이트라
+//  blob sha로 '안 바뀐 탭'을 건너뛰는 기존 동작이 그대로 산다. 'WDS1'(로그인 열쇠만 쓰던 예전 형식)은 읽기만 한다.
+const WM_SEAL_MAGIC=[0x57,0x44,0x53,0x32];
+const WM_SEAL_MAGIC_V1=[0x57,0x44,0x53,0x31];
+const WM_DASH_KEY_LS='wm_dash_share_key';
+function wmDashKeyFromHash(hash){
+  const m=/(?:^#|&)k=([A-Za-z0-9_-]{43})(?:&|$)/.exec(String(hash||''));
+  return m?m[1]:null;
+}
+// 주소에 열쇠가 있으면 저장해 두고, 없으면 저장해 둔 것을 쓴다.
+function wmDashKey(){
+  let h='';try{h=location.hash;}catch(e){}
+  const k=wmDashKeyFromHash(h);
+  if(k){try{localStorage.setItem(WM_DASH_KEY_LS,k);}catch(e){}return k;}
+  try{const s=localStorage.getItem(WM_DASH_KEY_LS);return s&&/^[A-Za-z0-9_-]{43}$/.test(s)?s:null;}catch(e){return null;}
+}
+function _wmDashKeyBytes(k){
+  const bin=atob(String(k).replace(/-/g,'+').replace(/_/g,'/')+'=');
+  if(bin.length!==32)throw new Error('주소 열쇠 길이가 맞지 않습니다.');
+  const out=new Uint8Array(32);for(let i=0;i<32;i++)out[i]=bin.charCodeAt(i);return out;
+}
+const WM_SEAL_NO_LOGIN='데이터 열쇠가 없습니다 — 로그아웃 후 다시 로그인해 주세요.';
+const WM_SEAL_NO_URL='주소 열쇠가 없습니다 — 담당자에게 받은 열쇠가 든 주소(#k=로 끝나는 주소)로 한 번 열어 주세요.';
+async function _wmDeriveSeal(ikmBytes,saltText){
+  const ikm=await crypto.subtle.importKey('raw',ikmBytes,'HKDF',false,['deriveKey']);
+  const te=new TextEncoder(),salt=te.encode(saltText);
   const aes=await crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt,info:te.encode('aes v1')},ikm,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   const mac=await crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt,info:te.encode('iv v1')},ikm,{name:'HMAC',hash:'SHA-256',length:256},false,['sign']);
-  _wmSealKeys={src:b,aes,mac};return _wmSealKeys;
+  return {aes,mac};
+}
+let _wmSealKeys=null,_wmSealCacheV1=null;
+function _wmPhk(){let b=null;try{b=localStorage.getItem(WM_PHK_LS);}catch(e){}if(!b)throw new Error(WM_SEAL_NO_LOGIN);return b;}
+async function wmSealKeys(){
+  const b=_wmPhk();
+  const u=wmDashKey();
+  if(!u)throw new Error(WM_SEAL_NO_URL);
+  const src=b+'|'+u;
+  if(_wmSealKeys&&_wmSealKeys.src===src)return _wmSealKeys;
+  const p=_b64d(b),q=_wmDashKeyBytes(u),ikm=new Uint8Array(p.length+q.length);ikm.set(p,0);ikm.set(q,p.length);
+  _wmSealKeys=Object.assign({src},await _wmDeriveSeal(ikm,'wm_dash sync v2'));return _wmSealKeys;
+}
+async function _wmSealKeysV1(){
+  const b=_wmPhk();
+  if(_wmSealCacheV1&&_wmSealCacheV1.src===b)return _wmSealCacheV1;
+  _wmSealCacheV1=Object.assign({src:b},await _wmDeriveSeal(_b64d(b),'wm_dash sync'));return _wmSealCacheV1;
 }
 async function wmSeal(bytes){
   const k=await wmSealKeys();
@@ -3572,14 +3607,24 @@ async function wmSeal(bytes){
   const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},k.aes,bytes));
   const out=new Uint8Array(16+ct.length);out.set(WM_SEAL_MAGIC,0);out.set(iv,4);out.set(ct,16);return out;
 }
-function wmIsSealed(b){return !!b&&b.length>16&&WM_SEAL_MAGIC.every((x,i)=>b[i]===x);}
+const _wmHas=(b,m)=>!!b&&b.length>16&&m.every((x,i)=>b[i]===x);
+function wmIsSealed(b){return _wmHas(b,WM_SEAL_MAGIC)||_wmHas(b,WM_SEAL_MAGIC_V1);}
 async function wmUnseal(b){
   if(!wmIsSealed(b))return b;   // 잠그기 전 예전 파일
-  const k=await wmSealKeys();
+  const v1=_wmHas(b,WM_SEAL_MAGIC_V1);
+  const k=v1?await _wmSealKeysV1():await wmSealKeys();
   try{return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:b.subarray(4,16)},k.aes,b.subarray(16)));}
-  catch(e){throw new Error('동기화 데이터를 풀지 못했습니다 — 로그아웃 후 다시 로그인해 주세요.');}
+  catch(e){throw new Error(v1?'동기화 데이터를 풀지 못했습니다 — 로그아웃 후 다시 로그인해 주세요.':'동기화 데이터를 풀지 못했습니다 — 로그아웃 후 다시 로그인하고, 열쇠가 든 주소로 다시 열어 주세요.');}
 }
 // ==WMSEAL-END==
+// 주소 열쇠가 없을 때 화면 위에 띄우는 안내 (한 번만)
+function wmDashKeyNotice(){
+  if(document.getElementById('wmDashKeyNotice'))return;
+  const d=document.createElement('div');d.id='wmDashKeyNotice';
+  d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:13000;background:#fef3c7;color:#92400e;border-bottom:1px solid #f59e0b;padding:10px 16px;font-size:13px;text-align:center;';
+  d.textContent='서버 데이터를 열 주소 열쇠가 이 PC에 없습니다. 담당자에게 받은 주소(#k=로 끝나는 주소)로 한 번 열어 주세요. 그 뒤로는 평소 주소로 열어도 됩니다.';
+  document.body.appendChild(d);
+}
 const SYNC_PART_BYTES=20*1024*1024;          // 청크당 압축 바이트 한도(20MB) — base64≈27MB로 GitHub blob 요청 한도 이내
 const SLICE_GROUP_BYTES=16*1024*1024;        // 그룹당 JSON 문자열 예상 상한 — 한 번에 만드는 문자열을 작게 유지(OOM 방지)
 
